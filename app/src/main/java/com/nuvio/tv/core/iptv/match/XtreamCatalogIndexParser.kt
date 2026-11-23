@@ -35,6 +35,7 @@ internal object XtreamCatalogIndexParser {
         var ext: String? = null
         var poster: String? = null
         var categoryId: String? = null
+        var addedAt: Long? = null
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
@@ -46,6 +47,7 @@ internal object XtreamCatalogIndexParser {
                 "container_extension" -> ext = r.flexString()
                 "stream_icon" -> poster = r.flexString()
                 "category_id" -> categoryId = r.flexString()
+                "added" -> addedAt = r.flexTimestamp()
                 else -> r.skipValue()
             }
         }
@@ -61,6 +63,7 @@ internal object XtreamCatalogIndexParser {
                 ext = ext?.takeIf { e -> e.isNotBlank() },
                 poster = poster?.takeIf { p -> p.isNotBlank() },
                 categoryId = categoryId,
+                addedAt = addedAt,
             )
         }
     }
@@ -74,6 +77,8 @@ internal object XtreamCatalogIndexParser {
         var categoryId: String? = null
         var preferredReleaseDate: String? = null
         var fallbackReleaseDate: String? = null
+        var preferredAddedAt: Long? = null
+        var fallbackAddedAt: Long? = null
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
@@ -94,6 +99,12 @@ internal object XtreamCatalogIndexParser {
                 "release_date" -> r.flexString().let { value ->
                     if (value != null) fallbackReleaseDate = value
                 }
+                "last_modified" -> r.flexTimestamp().let { value ->
+                    if (value != null) preferredAddedAt = value
+                }
+                "added" -> r.flexTimestamp().let { value ->
+                    if (value != null) fallbackAddedAt = value
+                }
                 else -> r.skipValue()
             }
         }
@@ -113,6 +124,7 @@ internal object XtreamCatalogIndexParser {
                 ext = null,
                 poster = poster?.takeIf { p -> p.isNotBlank() },
                 categoryId = categoryId,
+                addedAt = preferredAddedAt ?: fallbackAddedAt,
             )
         }
     }
@@ -216,6 +228,13 @@ internal object XtreamCatalogIndexParser {
     private fun JsonReader.flexString(): String? = when (peek()) {
         JsonReader.Token.STRING -> nextString()
         JsonReader.Token.NUMBER -> nextString()
+        JsonReader.Token.NULL -> nextNull()
+        else -> { skipValue(); null }
+    }
+
+    private fun JsonReader.flexTimestamp(): Long? = when (peek()) {
+        JsonReader.Token.NUMBER -> runCatching { nextLong() }.getOrNull()?.takeIf { it > 0L }
+        JsonReader.Token.STRING -> nextString().trim().toLongOrNull()?.takeIf { it > 0L }
         JsonReader.Token.NULL -> nextNull()
         else -> { skipValue(); null }
     }

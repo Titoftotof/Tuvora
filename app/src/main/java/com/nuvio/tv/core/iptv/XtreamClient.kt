@@ -273,7 +273,9 @@ data class XtreamMovie(
     val rating: String?,
     val streamUrl: String,
     val tmdb: Int? = null,
-    val containerExtension: String? = null
+    val containerExtension: String? = null,
+    val addedAt: Long? = null,
+    val year: Int? = null,
 )
 
 data class XtreamSeriesItem(
@@ -284,7 +286,8 @@ data class XtreamSeriesItem(
     val plot: String?,
     val rating: String?,
     val tmdb: Int? = null,
-    val year: Int? = null
+    val year: Int? = null,
+    val addedAt: Long? = null,
 )
 
 data class XtreamCategory(val id: String, val name: String)
@@ -500,15 +503,18 @@ class XtreamClient @Inject constructor(
     override suspend fun vodMovies(acc: XtreamAccount, categoryId: String?): Result<List<XtreamMovie>> = call {
         panel(acc, { api, a -> api.getVodStreams(playerApi(a, "get_vod_streams", categoryId)) }) { a, body -> body.mapNotNull { dto ->
             val id = dto.streamId ?: return@mapNotNull null
+            val title = dto.name.orEmpty()
             XtreamMovie(
                 streamId = id,
-                name = dto.name.orEmpty(),
+                name = title,
                 poster = dto.streamIcon?.takeIf { it.isNotBlank() },
                 categoryId = dto.categoryId,
                 rating = dto.rating,
                 streamUrl = streamUrl(a, "movie", id, dto.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4"),
                 tmdb = dto.tmdb?.takeIf { it > 0 },
-                containerExtension = dto.containerExtension?.takeIf { it.isNotBlank() }
+                containerExtension = dto.containerExtension?.takeIf { it.isNotBlank() },
+                addedAt = dto.added?.trim()?.toLongOrNull()?.takeIf { it > 0L },
+                year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(title),
             )
         } }
     }
@@ -516,10 +522,13 @@ class XtreamClient @Inject constructor(
     override suspend fun series(acc: XtreamAccount, categoryId: String?): Result<List<XtreamSeriesItem>> = call {
         panel(acc, { api, a -> api.getSeries(playerApi(a, "get_series", categoryId)) }) { _, body -> body.mapNotNull { dto ->
             val id = dto.seriesId ?: return@mapNotNull null
+            val title = dto.name.orEmpty()
             XtreamSeriesItem(
-                id, dto.name.orEmpty(), dto.cover?.takeIf { it.isNotBlank() }, dto.categoryId, dto.plot, dto.rating,
+                id, title, dto.cover?.takeIf { it.isNotBlank() }, dto.categoryId, dto.plot, dto.rating,
                 tmdb = dto.tmdb?.takeIf { it > 0 },
                 year = (dto.releaseDate ?: dto.releaseDateAlt)?.trim()?.take(4)?.toIntOrNull()
+                    ?: com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(title),
+                addedAt = dto.lastModified?.trim()?.toLongOrNull()?.takeIf { it > 0L },
             )
         } }
     }
@@ -636,12 +645,15 @@ class XtreamClient @Inject constructor(
         }
         val info = root.get("info") as? com.google.gson.JsonObject
         fun text(key: String): String? = (info?.get(key) as? com.google.gson.JsonPrimitive)?.asString
+        val rawBackdrop = when (val bp = info?.get("backdrop_path")) {
+            is com.google.gson.JsonArray -> bp.firstOrNull()?.let { (it as? com.google.gson.JsonPrimitive)?.asString }
+            is com.google.gson.JsonPrimitive -> bp.asString
+            else -> null
+        }?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
         XtreamSeriesDetail(
             tmdbId = (text("tmdb_id") ?: text("tmdb"))?.toIntOrNull()?.takeIf { it > 0 },
             plot = text("plot"),
-            backdrop = (info?.get("backdrop_path") as? com.google.gson.JsonArray)?.firstOrNull()?.let {
-                (it as? com.google.gson.JsonPrimitive)?.asString
-            },
+            backdrop = rawBackdrop,
             releaseDate = text("releaseDate") ?: text("release_date"),
             episodes = episodes
         )

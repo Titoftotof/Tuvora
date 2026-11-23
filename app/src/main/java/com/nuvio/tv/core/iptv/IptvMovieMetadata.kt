@@ -10,6 +10,7 @@ import com.nuvio.tv.core.tmdb.TmdbMetadataService
 import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.data.local.XtreamAccountStore
 import com.nuvio.tv.data.remote.api.IptvMovieSearchResult
+import com.nuvio.tv.data.remote.api.IptvTvSearchResult
 import com.nuvio.tv.data.remote.api.TmdbApi
 import com.nuvio.tv.data.remote.dto.XtreamVodInfoDto
 import com.nuvio.tv.domain.model.Meta
@@ -126,6 +127,36 @@ class IptvMovieMetadata @Inject constructor(
             inFlight.remove(key, deferred)
         }
     }
+
+    /**
+     * Resolves a TMDB TV id from a series title (and optional first-air year) when the IPTV
+     * provider omits `tmdb_id` on `get_series_info`.
+     */
+    suspend fun lookupSeriesTmdbId(name: String, year: Int?, language: String): Int? {
+        val query = seriesLookupTitle(name, year)
+        if (query.isBlank()) return null
+        return withTimeoutOrNull(8_000) {
+            try {
+                if (year != null) {
+                    val response = api.searchTv(BuildConfig.TMDB_API_KEY, query, year, language)
+                    val body = response.body()
+                    if (response.isSuccessful && body != null && body.totalPages <= 1) {
+                        uniqueSeriesMatch(name, year, body.results)?.let { return@withTimeoutOrNull it }
+                    }
+                }
+                // Retry without year filter if year was absent or mismatched (some panels put season year).
+                val response = api.searchTv(BuildConfig.TMDB_API_KEY, query, null, language)
+                val body = response.body()
+                if (response.isSuccessful && body != null && body.totalPages <= 1) {
+                    uniqueSeriesMatch(name, year = null, body.results)
+                } else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
 }
 
 internal fun uniqueMovieMatch(name: String, year: Int, candidates: List<IptvMovieSearchResult>): Int? {
@@ -137,11 +168,30 @@ internal fun uniqueMovieMatch(name: String, year: Int, candidates: List<IptvMovi
     }.distinctBy { it.id }.singleOrNull()?.id
 }
 
+internal fun uniqueSeriesMatch(name: String, year: Int?, candidates: List<IptvTvSearchResult>): Int? {
+    val wanted = seriesLookupTitle(name, year)
+    if (wanted.isBlank()) return null
+    val exactMatches = candidates.filter { candidate ->
+        if (candidate.id <= 0) return@filter false
+        if (year != null && candidate.firstAirDate?.take(4)?.toIntOrNull() != year) return@filter false
+        listOfNotNull(candidate.name, candidate.originalName).any { title ->
+            seriesLookupTitle(title, year) == wanted
+        }
+    }.distinctBy { it.id }
+    return exactMatches.singleOrNull()?.id
+}
+
 /** Strip explicit provider tags, retaining meaningful title words and numbers. */
 internal fun movieLookupTitle(name: String, year: Int): String {
     // ']' carries no special meaning outside a character class, so it stays unescaped.
     val prefix = Regex("^(?:\\[?(?:FR|EN|MULTI|VOSTFR|4K|UHD|FHD|HD)]?\\s*[|:–-]\\s*)+", RegexOption.IGNORE_CASE)
     return TitleNormalizer.normKey(name.replace(prefix, "")).removeSuffix(" $year").trim()
+}
+
+internal fun seriesLookupTitle(name: String, year: Int?): String {
+    val prefix = Regex("^(?:\\[?(?:FR|EN|MULTI|VOSTFR|VF|VO|4K|UHD|FHD|HD)]?\\s*[|:–-]\\s*)+", RegexOption.IGNORE_CASE)
+    val cleaned = TitleNormalizer.normKey(name.replace(prefix, ""))
+    return if (year != null) cleaned.removeSuffix(" $year").trim() else cleaned.trim()
 }
 
 private fun String?.present() = this?.trim()?.takeIf { it.isNotEmpty() && it != "null" }

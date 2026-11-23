@@ -143,6 +143,8 @@ class MetaRepositoryImpl @Inject constructor(
     // In-memory cache: "addonBaseUrl|type:id" -> CachedMeta with TTL.
     // Respects Cache-Control max-age from addon responses.
     private val metaCache = createLruCacheMap<String, CachedMeta>(MAX_META_CACHE_ENTRIES)
+    private val xtreamSeriesMetaCache = createLruCacheMap<String, CachedMeta>(64)
+    private val inFlightXtreamSeriesMeta = ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Meta>>()
     // Separate cache for full meta fetched from addons (bypasses catalog-level cache)
     private val addonMetaCache = createLruCacheMap<String, CachedMeta>(MAX_META_CACHE_ENTRIES)
     private val primaryAddonMetaCache = createLruCacheMap<String, CachedMeta>(MAX_PRIMARY_META_CACHE_ENTRIES)
@@ -266,53 +268,104 @@ class MetaRepositoryImpl @Inject constructor(
     /** Series: fetch episodes (get_series_info), register each for playback, build a Meta with videos. */
     private suspend fun buildXtreamSeriesMeta(item: com.nuvio.tv.core.iptv.XtreamResolvedItem): Meta {
         val base = item.toMeta()
-        val account = runCatching { xtreamAccountStore.accounts.first() }.getOrNull()
-            ?.firstOrNull { it.id == item.accountId } ?: return base
-        // Xtream: get_series_info. M3U: episodes grouped from the ingested catalog (same shape).
-        val detail = iptvClientFactory.clientFor(account).seriesInfo(account, item.streamId).getOrNull() ?: return base
-        val videos = detail.episodes.map { ep ->
-            val epId = com.nuvio.tv.core.iptv.XtreamItemRegistry.episodeId(account.id, ep.episodeId)
-            xtreamRegistry.register(
-                com.nuvio.tv.core.iptv.XtreamResolvedItem(
-                    id = epId, type = com.nuvio.tv.domain.model.ContentType.SERIES, name = ep.title,
-                    poster = ep.still, streamUrl = ep.streamUrl, accountId = account.id
-                )
-            )
-            com.nuvio.tv.domain.model.Video(
-                id = epId, title = ep.title, released = null, thumbnail = ep.still,
-                season = ep.season, episode = ep.episodeNum, overview = ep.plot
-            )
+        val settings = tmdbSettingsStore.settings.first()
+        val cacheKey = "${item.id}:$settings"
+        xtreamSeriesMetaCache[cacheKey]?.let { cached ->
+            if (!cached.isExpired()) return cached.meta
+            xtreamSeriesMetaCache.remove(cacheKey)
         }
-        val settings = tmdbSettingsStore.settings.value
-        val providerTmdbId = detail.tmdbId?.takeIf { it > 0 }
-        val tmdbId = providerTmdbId ?: if (settings.enabled && account.isXtream()) {
-            xtreamMatchIndex.item(account.id, MatchKind.SERIES, item.streamId)?.tmdb?.takeIf { it > 0 }
-        } else null
-        val enrichment = if (settings.enabled && tmdbId != null) {
-            withTimeoutOrNull(12_000) {
-                tmdbMetadataService.fetchEnrichment(
-                    tmdbId.toString(),
-                    com.nuvio.tv.domain.model.ContentType.SERIES,
-                    settings.language,
+        val deferred = kotlinx.coroutines.CompletableDeferred<Meta>()
+        inFlightXtreamSeriesMeta.putIfAbsent(cacheKey, deferred)?.let { return it.await() }
+        try {
+            val account = runCatching { xtreamAccountStore.accounts.first() }.getOrNull()
+                ?.firstOrNull { it.id == item.accountId }
+            if (account == null) {
+                deferred.complete(base)
+                return base
+            }
+            // Xtream: get_series_info. M3U: episodes grouped from the ingested catalog (same shape).
+            val detail = iptvClientFactory.clientFor(account).seriesInfo(account, item.streamId).getOrNull()
+            if (detail == null) {
+                deferred.complete(base)
+                return base
+            }
+            val videos = detail.episodes.map { ep ->
+                val epId = com.nuvio.tv.core.iptv.XtreamItemRegistry.episodeId(account.id, ep.episodeId)
+                xtreamRegistry.register(
+                    com.nuvio.tv.core.iptv.XtreamResolvedItem(
+                        id = epId, type = com.nuvio.tv.domain.model.ContentType.SERIES, name = ep.title,
+                        poster = ep.still, streamUrl = ep.streamUrl, accountId = account.id
+                    )
+                )
+                com.nuvio.tv.domain.model.Video(
+                    id = epId, title = ep.title, released = null, thumbnail = ep.still,
+                    season = ep.season, episode = ep.episodeNum, overview = ep.plot
                 )
             }
-        } else null
-        val providerDescription = detail.plot?.takeIf { it.isNotBlank() } ?: base.description
-        return base.copy(
-            type = com.nuvio.tv.domain.model.ContentType.SERIES,
-            tmdbId = tmdbId,
-            videos = videos,
-            poster = enrichment?.poster ?: base.poster,
-            background = enrichment?.backdrop ?: detail.backdrop,
-            logo = enrichment?.logo,
-            description = enrichment?.description?.takeIf { settings.useBasicInfo && it.isNotBlank() }
-                ?: providerDescription,
-            releaseInfo = enrichment?.releaseInfo ?: base.releaseInfo,
-            imdbRating = enrichment?.rating?.toFloat() ?: base.imdbRating,
-            genres = enrichment?.genres?.ifEmpty { base.genres } ?: base.genres,
-            cast = enrichment?.castMembers?.map { it.name } ?: emptyList(),
-            castMembers = enrichment?.castMembers ?: emptyList()
-        )
+            val providerYear = detail.releaseDate?.trim()?.take(4)?.takeIf { it.length == 4 }
+            val lookupYear = providerYear?.toIntOrNull()
+                ?: com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(item.name)
+            val providerTmdbId = detail.tmdbId?.takeIf { it > 0 }
+            val tmdbId = providerTmdbId ?: if (settings.enabled) {
+                val indexedTmdb = if (account.isXtream()) {
+                    xtreamMatchIndex.item(account.id, MatchKind.SERIES, item.streamId)?.tmdb?.takeIf { it > 0 }
+                } else null
+                indexedTmdb ?: iptvMovieMetadata.lookupSeriesTmdbId(item.name, lookupYear, settings.language)
+            } else null
+            val enrichment = if (settings.enabled && tmdbId != null) {
+                withTimeoutOrNull(12_000) {
+                    tmdbMetadataService.fetchEnrichment(
+                        tmdbId.toString(),
+                        com.nuvio.tv.domain.model.ContentType.SERIES,
+                        settings.language,
+                    )
+                }
+            } else null
+            val providerDescription = detail.plot?.takeIf { it.isNotBlank() } ?: base.description
+            val resolved = base.copy(
+                type = com.nuvio.tv.domain.model.ContentType.SERIES,
+                name = if (settings.useBasicInfo) {
+                    enrichment?.localizedTitle?.takeIf { it.isNotBlank() }
+                        ?: enrichment?.originalTitle?.takeIf { it.isNotBlank() }
+                        ?: base.name
+                } else base.name,
+                tmdbId = tmdbId,
+                videos = videos,
+                poster = enrichment?.poster ?: base.poster,
+                background = enrichment?.backdrop ?: detail.backdrop,
+                logo = enrichment?.logo,
+                description = enrichment?.description?.takeIf { settings.useBasicInfo && it.isNotBlank() }
+                    ?: providerDescription,
+                releaseInfo = (if (settings.useDetails) enrichment?.releaseInfo else null)
+                    ?: providerYear
+                    ?: base.releaseInfo,
+                runtime = (if (settings.useDetails) enrichment?.runtimeMinutes?.toString() else null)
+                    ?: base.runtime,
+                status = (if (settings.useDetails) enrichment?.status?.takeIf { it.isNotBlank() } else null)
+                    ?: base.status,
+                ageRating = (if (settings.useDetails) enrichment?.ageRating?.takeIf { it.isNotBlank() } else null)
+                    ?: base.ageRating,
+                language = (if (settings.useDetails) enrichment?.language?.takeIf { it.isNotBlank() } else null)
+                    ?: base.language,
+                imdbRating = enrichment?.rating?.toFloat()?.takeIf { it > 0f } ?: base.imdbRating,
+                genres = enrichment?.genres?.ifEmpty { base.genres } ?: base.genres,
+                cast = enrichment?.castMembers?.map { it.name } ?: emptyList(),
+                castMembers = enrichment?.castMembers ?: emptyList()
+            )
+            if (!settings.enabled || enrichment != null || tmdbId == null) {
+                xtreamSeriesMetaCache[cacheKey] = CachedMeta(resolved, System.currentTimeMillis() + 15 * 60_000L)
+            }
+            deferred.complete(resolved)
+            return resolved
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            deferred.cancel(e)
+            throw e
+        } catch (_: Exception) {
+            deferred.complete(base)
+            return base
+        } finally {
+            inFlightXtreamSeriesMeta.remove(cacheKey, deferred)
+        }
     }
 
     /** Movies keep the provider details even when TMDB has no match or is unavailable. */
@@ -902,6 +955,7 @@ class MetaRepositoryImpl @Inject constructor(
         addonMetaCache.clear()
         primaryAddonMetaCache.clear()
         serverMetaCache.clear()
+        xtreamSeriesMetaCache.clear()
         inFlightMeta.clear()
         inFlightAddonMeta.clear()
         inFlightPrimaryMeta.clear()

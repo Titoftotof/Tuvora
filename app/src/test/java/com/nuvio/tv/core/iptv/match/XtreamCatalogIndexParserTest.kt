@@ -132,6 +132,23 @@ class XtreamCatalogIndexParserTest {
     }
 
     @Test
+    fun `vod and series added timestamps survive numeric and quoted encodings`() {
+        val vod = XtreamCatalogIndexParser.parseVod(src("""
+            [{"stream_id":1,"added":"1712345678"},{"stream_id":2,"added":1712349999},
+             {"stream_id":3,"added":"0"},{"stream_id":4,"added":null},
+             {"stream_id":5,"added":{"bad":true}}]
+        """.trimIndent()))
+        assertEquals(listOf(1712345678L, 1712349999L, null, null, null), vod.map { it.addedAt })
+
+        val series = XtreamCatalogIndexParser.parseSeries(src("""
+            [{"series_id":1,"last_modified":"1720000100"},
+             {"series_id":2,"added":1720000200,"last_modified":"1720000300"},
+             {"series_id":3,"added":"1720000400"}]
+        """.trimIndent()))
+        assertEquals(listOf(1720000100L, 1720000300L, 1720000400L), series.map { it.addedAt })
+    }
+
+    @Test
     fun `empty catalog parses to an empty list`() {
         assertEquals(emptyList<IndexedItem>(), XtreamCatalogIndexParser.parseVod(src("[]")))
     }

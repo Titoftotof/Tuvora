@@ -3626,8 +3626,15 @@
     <string name="iptv_guide_size_standard">Standard</string>
     <string name="iptv_guide_size_large">Grand</string>
     <string name="iptv_guide_groups_title">Groupes</string>
-    <string name="iptv_vod_hint_grid">← Catégories · OK Détails</string>
+    <string name="iptv_vod_hint_grid">← Catégories · ↑ Tri · OK Détails</string>
     <string name="iptv_vod_hint_categories">→ Parcourir · OK Ouvrir</string>
+    <string name="iptv_vod_sort_title">Trier par</string>
+    <string name="iptv_vod_sort_recent">Ajout récent</string>
+    <string name="iptv_vod_sort_recent_sub">Date d’apparition dans la playlist (plus récents d’abord)</string>
+    <string name="iptv_vod_sort_rating">Note</string>
+    <string name="iptv_vod_sort_rating_sub">Les mieux notés en premier</string>
+    <string name="iptv_vod_sort_year">Année de sortie</string>
+    <string name="iptv_vod_sort_year_sub">Les plus récents en premier</string>
     <string name="iptv_remove_playlist_message_all_devices">Ses favoris, entrées dans Continuer à regarder et progressions de lecture seront également supprimés sur tous vos appareils. Cette action est irréversible.</string>
     <string name="iptv_remove_playlist_message_if_you_sync">Ses favoris, entrées dans Continuer à regarder et progressions de lecture seront également supprimés. Si vous synchronisez, ils seront également supprimés de vos autres appareils. Cette action est irréversible.</string>
     <string name="iptv_playlist_removed">Playlist supprimée</string>

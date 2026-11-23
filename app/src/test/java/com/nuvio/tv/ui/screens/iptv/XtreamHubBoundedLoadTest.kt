@@ -128,6 +128,9 @@ class XtreamHubBoundedLoadTest {
             every { iptvStartOnLiveTv } returns flowOf(false)
         }
         val context = mockk<Context>(relaxed = true) { every { getString(any()) } returns "unreachable" }
+        val mdbSettingsStore = mockk<com.nuvio.tv.data.local.MDBListSettingsDataStore>(relaxed = true) {
+            every { settings } returns flowOf(com.nuvio.tv.domain.model.MDBListSettings())
+        }
         return XtreamHubViewModel(
             store = store,
             clientFactory = factory,
@@ -140,6 +143,9 @@ class XtreamHubBoundedLoadTest {
             matchIndex = matchIndex,
             posterEnricher = enricher,
             failover = failover,
+            metaRepository = mockk(relaxed = true),
+            mdbListRepository = mockk(relaxed = true),
+            mdbListSettingsDataStore = mdbSettingsStore,
             layoutPreferenceDataStore = layout,
             context = context,
             resolver = mockk(relaxed = true),

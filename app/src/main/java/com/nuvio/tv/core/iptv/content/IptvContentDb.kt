@@ -590,10 +590,21 @@ class IptvContentDb internal constructor(
         }
     }
 
-    suspend fun pageVod(playlistId: String, categoryId: String?, offset: Int, limit: Int): List<ContentVod> = withContext(Dispatchers.IO) {
+    suspend fun pageVod(
+        playlistId: String,
+        categoryId: String?,
+        offset: Int,
+        limit: Int,
+        sortOrder: com.nuvio.tv.core.iptv.match.VodSortOrder = com.nuvio.tv.core.iptv.match.VodSortOrder.PLAYLIST_ORDER,
+    ): List<ContentVod> = withContext(Dispatchers.IO) {
         val (where, args) = catFilter(playlistId, categoryId)
+        val orderBy = when (sortOrder) {
+            com.nuvio.tv.core.iptv.match.VodSortOrder.RECENTLY_ADDED,
+            com.nuvio.tv.core.iptv.match.VodSortOrder.PLAYLIST_ORDER -> "ord, sid"
+            else -> "name, sid"
+        }
         db.rawQuery(
-            "SELECT sid, name, logo, category_id, url, ext, cmd FROM vod WHERE $where ORDER BY name, sid LIMIT ? OFFSET ?",
+            "SELECT sid, name, logo, category_id, url, ext, cmd FROM vod WHERE $where ORDER BY $orderBy LIMIT ? OFFSET ?",
             args + arrayOf(limit.toString(), offset.toString()),
         ).use { c ->
             buildList {
@@ -602,10 +613,21 @@ class IptvContentDb internal constructor(
         }
     }
 
-    suspend fun pageSeries(playlistId: String, categoryId: String?, offset: Int, limit: Int): List<ContentSeries> = withContext(Dispatchers.IO) {
+    suspend fun pageSeries(
+        playlistId: String,
+        categoryId: String?,
+        offset: Int,
+        limit: Int,
+        sortOrder: com.nuvio.tv.core.iptv.match.VodSortOrder = com.nuvio.tv.core.iptv.match.VodSortOrder.PLAYLIST_ORDER,
+    ): List<ContentSeries> = withContext(Dispatchers.IO) {
         val (where, args) = catFilter(playlistId, categoryId)
+        val orderBy = when (sortOrder) {
+            com.nuvio.tv.core.iptv.match.VodSortOrder.RECENTLY_ADDED,
+            com.nuvio.tv.core.iptv.match.VodSortOrder.PLAYLIST_ORDER -> "ord, sid"
+            else -> "name, sid"
+        }
         db.rawQuery(
-            "SELECT sid, name, logo, category_id FROM series WHERE $where ORDER BY name, sid LIMIT ? OFFSET ?",
+            "SELECT sid, name, logo, category_id FROM series WHERE $where ORDER BY $orderBy LIMIT ? OFFSET ?",
             args + arrayOf(limit.toString(), offset.toString()),
         ).use { c ->
             buildList { while (c.moveToNext()) add(ContentSeries(c.getInt(0), c.getProtectedString(1), c.getStringOrNull(2), c.getStringOrNull(3))) }

@@ -3753,6 +3753,13 @@
     <string name="iptv_guide_size_standard">Standard</string>
     <string name="iptv_guide_size_large">Large</string>
     <string name="iptv_guide_groups_title">Groups</string>
-    <string name="iptv_vod_hint_grid">← Groups · OK Details</string>
+    <string name="iptv_vod_hint_grid">← Groups · ↑ Sort · OK Details</string>
     <string name="iptv_vod_hint_categories">→ Browse · OK Open</string>
+    <string name="iptv_vod_sort_title">Sort by</string>
+    <string name="iptv_vod_sort_recent">Recently added</string>
+    <string name="iptv_vod_sort_recent_sub">Date added to playlist (newest first)</string>
+    <string name="iptv_vod_sort_rating">Rating</string>
+    <string name="iptv_vod_sort_rating_sub">Highest rated first</string>
+    <string name="iptv_vod_sort_year">Release year</string>
+    <string name="iptv_vod_sort_year_sub">Newest releases first</string>
 </resources>

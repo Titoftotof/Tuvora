@@ -20,17 +20,29 @@ import com.nuvio.tv.core.iptv.XtreamResolvedItem
 import com.nuvio.tv.core.iptv.isM3UBacked
 import com.nuvio.tv.core.iptv.isM3UFile
 import com.nuvio.tv.core.iptv.isXtream
+import com.nuvio.tv.core.iptv.match.VodSortOrder
+import androidx.compose.runtime.Immutable
+import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
+import com.nuvio.tv.data.local.MDBListSettingsDataStore
 import com.nuvio.tv.data.local.XtreamAccountStore
 import com.nuvio.tv.data.local.LiveChannelRef
 import com.nuvio.tv.data.local.XtreamHubSelectionStore
 import com.nuvio.tv.data.local.XtreamLiveStore
+import com.nuvio.tv.data.repository.MDBListRepository
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.LibraryEntryInput
+import com.nuvio.tv.domain.model.MDBListRatings
+import com.nuvio.tv.domain.model.MDBListSettings
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.repository.LibraryRepository
+import com.nuvio.tv.domain.repository.MetaRepository
+import com.nuvio.tv.ui.util.formatHeroRuntime
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -66,7 +78,34 @@ data class XtreamHubItem(
     val streamUrl: String?,    // live -> direct play url
     val detailType: String = "movie",  // "movie" | "series"
     /** Provider's own score, straight from the indexed catalog. Live rows never carry one. */
-    val imdbRating: Float? = null
+    val imdbRating: Float? = null,
+    val year: Int? = null,
+    val addedAt: Long? = null,
+)
+
+/**
+ * Home-screen-parity hero metadata for the currently focused VOD movie or series.
+ * Starts with instant catalog info (title + provider rating) and upgrades asynchronously
+ * with TMDB/provider details (backdrop, logo, synopsis, genres, runtime, year, age/status,
+ * language, IMDb/MDBList ratings) after a brief focus debounce.
+ */
+@Immutable
+data class VodHeroPreview(
+    val cardId: String,
+    val title: String,
+    val logo: String? = null,
+    val backdrop: String? = null,
+    val description: String? = null,
+    val isSeries: Boolean = false,
+    val genres: List<String> = emptyList(),
+    val runtimeText: String? = null,
+    val yearText: String? = null,
+    val ageRatingText: String? = null,
+    val statusText: String? = null,
+    val languageText: String? = null,
+    val imdbRating: Float? = null,
+    val mdbListRatings: MDBListRatings? = null,
+    val enriched: Boolean = false,
 )
 
 data class XtreamHubUiState(
@@ -95,7 +134,14 @@ data class XtreamHubUiState(
     val posterCardCornerRadiusDp: Int = 12,
     val posterLabelsEnabled: Boolean = true,
     /** Mirrors the Home "overall ratings" toggle so the hub hides poster scores with it. */
-    val showImdbRatings: Boolean = true
+    val showImdbRatings: Boolean = true,
+    /** Hero banner preview for the currently focused VOD movie or series. */
+    val focusedHeroPreview: VodHeroPreview? = null,
+    /** Active sort order for Movies & Series grids (default: newest added in playlist). */
+    val vodSortOrder: VodSortOrder = VodSortOrder.RECENTLY_ADDED,
+    /** Mirrors Home's MDBList hero toggle & provider ordering. */
+    val mdbListShowOnHero: Boolean = false,
+    val mdbListRatingOrder: List<String> = MDBListSettings.DEFAULT_RATING_ORDER,
 ) {
     val selectedAccount: XtreamAccount? get() = accounts.firstOrNull { it.id == selectedAccountId }
     val loading: Boolean get() = categoriesLoad is LoadStatus.Loading
@@ -116,6 +162,12 @@ private const val MAX_LOADED_CATEGORIES = 40
 
 /** Past this many claimed fetches, best-effort prefetches are DROPPED rather than queued. */
 private const val MAX_OUTSTANDING_CATEGORY_LOADS = 6
+
+/** Focus debounce before fetching rich hero metadata for a VOD movie/series. */
+private const val HERO_ENRICH_DEBOUNCE_MS = 220L
+
+/** Bounded in-memory LRU cache of enriched VOD hero previews for instant back-and-forth scrolling. */
+private const val MAX_CACHED_HERO_PREVIEWS = 80
 
 /**
  * Drives the top-level IPTV hub: pick an account (dropdown), pick a section (Live/Movies/Series),
@@ -138,6 +190,9 @@ class XtreamHubViewModel @Inject constructor(
     private val posterEnricher: com.nuvio.tv.core.iptv.match.PosterEnricher,
     /** Step 0.3b: which of a playlist's servers failed last — the host the error card names. */
     private val failover: com.nuvio.tv.core.iptv.PlaylistServerFailover,
+    private val metaRepository: MetaRepository,
+    private val mdbListRepository: MDBListRepository,
+    private val mdbListSettingsDataStore: MDBListSettingsDataStore,
     layoutPreferenceDataStore: LayoutPreferenceDataStore,
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle
@@ -194,6 +249,7 @@ class XtreamHubViewModel @Inject constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<XtreamHubItem>>): Boolean =
             size > MAX_LOADED_CATEGORIES
     }
+    private val hasMoreCache = mutableMapOf<String, Boolean>()
 
     // A single category can be tens of MB of JSON on a real panel, so the row lookahead must never
     // turn into a fan-out: at most MAX_CONCURRENT_CATEGORY_LOADS responses are ever being fetched
@@ -202,7 +258,32 @@ class XtreamHubViewModel @Inject constructor(
     // off by itself while the user flings and the visible rows are hogging the pipe).
     private val categoryLoadGate = Semaphore(MAX_CONCURRENT_CATEGORY_LOADS)
 
+    // Hero preview enrichment state: single cancellable job + bounded LRU cache so fast D-pad
+    // scrolling never spams network requests and returning to a card is 0ms instant.
+    @Volatile
+    private var currentMdbListSettings: MDBListSettings = MDBListSettings()
+    @Volatile
+    private var focusedHeroCardId: String? = null
+    private var focusedHeroJob: Job? = null
+    private val heroPreviewCache = object : LinkedHashMap<String, VodHeroPreview>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VodHeroPreview>): Boolean =
+            size > MAX_CACHED_HERO_PREVIEWS
+    }
+
     init {
+        viewModelScope.launch {
+            mdbListSettingsDataStore.settings
+                .distinctUntilChanged()
+                .collect { settings ->
+                    currentMdbListSettings = settings
+                    _uiState.update {
+                        it.copy(
+                            mdbListShowOnHero = settings.enabled && settings.showOnHero,
+                            mdbListRatingOrder = settings.enabledRatingOrder(),
+                        )
+                    }
+                }
+        }
         viewModelScope.launch {
             var seen = emptyMap<com.nuvio.tv.core.iptv.IptvCatalogKey, Long>()
             com.nuvio.tv.core.iptv.IptvCatalogChanges.state.collect { revisions ->
@@ -323,24 +404,65 @@ class XtreamHubViewModel @Inject constructor(
         com.nuvio.tv.core.iptv.stalker.StalkerPlaybackTraffic.onProviderSwitched()
         posterEnricher.onProviderSwitched(accountId)
         val section = fixedSection ?: coerceSection(_uiState.value.section, _uiState.value.accounts.firstOrNull { it.id == accountId })
+        clearFocusedHero()
         _uiState.update { it.copy(selectedAccountId = accountId, section = section, categories = emptyList(), itemsByCategory = emptyMap(), rowLoads = emptyMap()) }
         if (persist) rememberSelection()
         loadCategories()
     }
 
+    private fun effectiveSortOrder(section: XtreamSection, sortOrder: VodSortOrder = _uiState.value.vodSortOrder): VodSortOrder =
+        if (section == XtreamSection.LIVE) VodSortOrder.PLAYLIST_ORDER else sortOrder
+
+    private fun itemsCacheKey(accountId: String, section: XtreamSection, sortOrder: VodSortOrder, categoryId: String): String =
+        "$accountId|$section|${effectiveSortOrder(section, sortOrder).name}|$categoryId"
+
+    fun setVodSortOrder(order: VodSortOrder) {
+        val current = _uiState.value
+        if (current.vodSortOrder == order) return
+        clearFocusedHero()
+        val acc = current.selectedAccount
+        val section = current.section
+        val cachedItems = if (acc != null && section != XtreamSection.LIVE) {
+            current.categories.mapNotNull { c ->
+                itemsCache[itemsCacheKey(acc.id, section, order, c.id)]?.let { c.id to it }
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val cachedHasMore = if (acc != null && section != XtreamSection.LIVE) {
+            cachedItems.keys.associateWith { catId ->
+                hasMoreCache[itemsCacheKey(acc.id, section, order, catId)] == true
+            }
+        } else {
+            emptyMap()
+        }
+        _uiState.update {
+            it.copy(
+                vodSortOrder = order,
+                itemsByCategory = cachedItems,
+                hasMoreByCategory = cachedHasMore,
+                rowLoads = cachedItems.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
+            )
+        }
+    }
+
     fun selectSection(section: XtreamSection) {
         if (fixedSection != null || section == _uiState.value.section) return
+        clearFocusedHero()
         val acc = _uiState.value.selectedAccount
+        val sortOrder = effectiveSortOrder(section)
         val catKey = acc?.let { "${it.id}|$section" }
         val cached = if (catKey != null && section != XtreamSection.LIVE) categoriesCache[catKey] else null
         if (acc != null && cached != null && acc.typeEnabled(section.typeKey)) {
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
-            val items = visible.mapNotNull { c -> itemsCache["$catKey|${c.id}"]?.let { c.id to it } }.toMap()
+            val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
+            val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             _uiState.update {
                 it.copy(
                     section = section,
                     categories = visible,
                     itemsByCategory = items,
+                    hasMoreByCategory = hasMore,
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
                     error = null,
@@ -349,9 +471,115 @@ class XtreamHubViewModel @Inject constructor(
             rememberSelection()
             return
         }
-        _uiState.update { it.copy(section = section, categories = emptyList(), itemsByCategory = emptyMap(), rowLoads = emptyMap()) }
+        _uiState.update { it.copy(section = section, categories = emptyList(), itemsByCategory = emptyMap(), hasMoreByCategory = emptyMap(), rowLoads = emptyMap()) }
         rememberSelection()
         loadCategories()
+    }
+
+    /**
+     * Updates the VOD hero preview for the focused movie/series card.
+     * - Returns immediately from the LRU cache if already enriched.
+     * - Otherwise publishes an instant baseline (title + provider rating) and enriches
+     *   asynchronously after [HERO_ENRICH_DEBOUNCE_MS] so rapid D-pad scrolling stays 60fps.
+     */
+    fun onFocusedVodItem(item: XtreamHubItem?) {
+        if (item == null || item.isLive) {
+            clearFocusedHero()
+            return
+        }
+        val cardId = item.cardId
+        val contentId = item.contentId ?: cardId
+        val isSeries = item.detailType.equals("series", ignoreCase = true)
+        val cached = synchronized(heroPreviewCache) { heroPreviewCache[cardId] }
+        if (cached != null) {
+            val needsMdbList = shouldFetchMdbList() && cached.mdbListRatings == null
+            if (!needsMdbList) {
+                focusedHeroJob?.cancel()
+                focusedHeroCardId = cardId
+                if (_uiState.value.focusedHeroPreview != cached) {
+                    _uiState.update { it.copy(focusedHeroPreview = cached) }
+                }
+                return
+            }
+        }
+        if (focusedHeroCardId == cardId && focusedHeroJob?.isActive == true) return
+        focusedHeroCardId = cardId
+        focusedHeroJob?.cancel()
+
+        val baseline = cached ?: VodHeroPreview(
+            cardId = cardId,
+            title = item.name,
+            isSeries = isSeries,
+            imdbRating = item.imdbRating,
+            enriched = false,
+        )
+        _uiState.update { it.copy(focusedHeroPreview = baseline) }
+
+        focusedHeroJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(HERO_ENRICH_DEBOUNCE_MS)
+            if (focusedHeroCardId != cardId) return@launch
+
+            val result = runCatching {
+                metaRepository.getMetaFromAllAddons(
+                    type = item.detailType,
+                    id = contentId,
+                ).first { it is NetworkResult.Success || it is NetworkResult.Error }
+            }.getOrNull()
+
+            if (focusedHeroCardId != cardId) return@launch
+
+            val meta = (result as? NetworkResult.Success)?.data ?: return@launch
+            var preview = VodHeroPreview(
+                cardId = cardId,
+                title = meta.name.takeIf { it.isNotBlank() } ?: item.name,
+                logo = meta.logo?.takeIf { it.isNotBlank() },
+                backdrop = meta.background?.takeIf { it.isNotBlank() },
+                description = meta.description?.takeIf { it.isNotBlank() },
+                isSeries = isSeries,
+                genres = meta.genres.filter { it.isNotBlank() }.take(3),
+                runtimeText = formatHeroRuntime(meta.runtime),
+                yearText = meta.releaseInfo?.trim()?.takeIf { it.isNotBlank() },
+                ageRatingText = meta.ageRating?.trim()?.takeIf { it.isNotBlank() },
+                statusText = meta.status?.trim()?.takeIf { it.isNotBlank() },
+                languageText = meta.language?.trim()?.takeIf { it.isNotBlank() }?.uppercase(),
+                imdbRating = meta.imdbRating?.takeIf { it > 0f } ?: item.imdbRating,
+                mdbListRatings = cached?.mdbListRatings,
+                enriched = true,
+            )
+            synchronized(heroPreviewCache) { heroPreviewCache[cardId] = preview }
+            if (focusedHeroCardId == cardId) {
+                _uiState.update { it.copy(focusedHeroPreview = preview) }
+            }
+
+            val mdbSettings = currentMdbListSettings
+            if (mdbListRepository.isAvailable(mdbSettings) && mdbSettings.showOnHero) {
+                val ratingsResult = runCatching {
+                    mdbListRepository.getRatingsForMeta(meta, contentId, item.detailType)
+                }.getOrNull()
+                if (ratingsResult != null && focusedHeroCardId == cardId) {
+                    preview = preview.copy(
+                        mdbListRatings = ratingsResult.ratings,
+                        imdbRating = ratingsResult.ratings.imdb?.toFloat() ?: preview.imdbRating,
+                    )
+                    synchronized(heroPreviewCache) { heroPreviewCache[cardId] = preview }
+                    _uiState.update { it.copy(focusedHeroPreview = preview) }
+                }
+            }
+        }
+    }
+
+    private fun shouldFetchMdbList(): Boolean {
+        val settings = currentMdbListSettings
+        return mdbListRepository.isAvailable(settings) && settings.showOnHero
+    }
+
+    private fun clearFocusedHero() {
+        focusedHeroJob?.cancel()
+        focusedHeroJob = null
+        focusedHeroCardId = null
+        if (_uiState.value.focusedHeroPreview != null) {
+            _uiState.update { it.copy(focusedHeroPreview = null) }
+        }
     }
 
     /** Fix 1: persist the on-screen provider + tab (per profile) so the next entry restores them. */
@@ -381,8 +609,12 @@ class XtreamHubViewModel @Inject constructor(
         loadCategories()
     }
 
-    private fun isCurrent(accountId: String, section: XtreamSection): Boolean =
-        _uiState.value.selectedAccountId == accountId && _uiState.value.section == section
+    private fun isCurrent(accountId: String, section: XtreamSection, sortOrder: VodSortOrder? = null): Boolean {
+        val st = _uiState.value
+        return st.selectedAccountId == accountId &&
+            st.section == section &&
+            (sortOrder == null || effectiveSortOrder(section, st.vodSortOrder) == effectiveSortOrder(section, sortOrder))
+    }
 
     /**
      * [accountId]'s catalog is now local (an import landed, or its catalog index finished building): a page
@@ -396,6 +628,7 @@ class XtreamHubViewModel @Inject constructor(
         inFlightCategories.removeAll { it.startsWith("$accountId|") }
         categoriesCache.keys.removeAll { it.startsWith("$accountId|") }
         itemsCache.keys.removeAll { it.startsWith("$accountId|") }
+        hasMoreCache.keys.removeAll { it.startsWith("$accountId|") }
         if (_uiState.value.selectedAccountId == accountId) {
             _uiState.update { it.copy(catalogueGeneration = it.catalogueGeneration + 1L, itemsByCategory = emptyMap(), rowLoads = emptyMap(), hasMoreByCategory = emptyMap()) }
             loadCategories()
@@ -416,6 +649,7 @@ class XtreamHubViewModel @Inject constructor(
             inFlightCategories.removeAll { it.startsWith("${acc.id}|") }
             categoriesCache.keys.removeAll { it.startsWith("${acc.id}|") }
             itemsCache.keys.removeAll { it.startsWith("${acc.id}|") }
+            hasMoreCache.keys.removeAll { it.startsWith("${acc.id}|") }
             cacheCheckedAt[acc.id] = System.currentTimeMillis()
         }
         // A file playlist synced from another device has no local copy (file contents don't
@@ -441,14 +675,16 @@ class XtreamHubViewModel @Inject constructor(
             return
         }
         val catKey = "${acc.id}|$section"
+        val sortOrder = effectiveSortOrder(section)
         // Cache hit: restore categories + their already-loaded items instantly (no spinner, no re-fetch).
         // The cache keeps the UNFILTERED list; category selections filter at display time.
         categoriesCache[catKey]?.let { cached ->
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
-            val items = visible.mapNotNull { c -> itemsCache["$catKey|${c.id}"]?.let { c.id to it } }.toMap()
+            val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
+            val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             _uiState.update {
                 it.copy(
-                    categories = visible, itemsByCategory = items,
+                    categories = visible, itemsByCategory = items, hasMoreByCategory = hasMore,
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded, error = null,
                 )
@@ -550,13 +786,15 @@ class XtreamHubViewModel @Inject constructor(
     private fun requestCategory(categoryId: String, prefetch: Boolean, explicit: Boolean = false) {
         val acc = _uiState.value.selectedAccount ?: return
         val section = _uiState.value.section
-        val key = "${acc.id}|$section|$categoryId"
+        val sortOrder = effectiveSortOrder(section)
+        val key = itemsCacheKey(acc.id, section, sortOrder, categoryId)
         // Cache hit: restore items instantly without a network round-trip.
         itemsCache[key]?.let { cached ->
             if (categoryId !in _uiState.value.itemsByCategory) {
                 _uiState.update {
                     it.copy(
                         itemsByCategory = it.itemsByCategory + (categoryId to cached),
+                        hasMoreByCategory = it.hasMoreByCategory + (categoryId to (hasMoreCache[key] == true)),
                         rowLoads = it.rowLoads + (categoryId to if (cached.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded),
                     )
                 }
@@ -575,13 +813,13 @@ class XtreamHubViewModel @Inject constructor(
             var settled = false
             try {
                 categoryLoadGate.withPermit {
-                    fetchCategoryItems(acc, section, categoryId, key, prefetch, epoch)
+                    fetchCategoryItems(acc, section, sortOrder, categoryId, key, prefetch, epoch)
                     settled = true
                 }
             } finally {
                 if (catalogEpoch(acc.id) == epoch) inFlightCategories.remove(key)
                 // Cancelled before it settled: never strand the row as "loading".
-                if (!settled && catalogEpoch(acc.id) == epoch && isCurrent(acc.id, section) && _uiState.value.rowLoads[categoryId] is LoadStatus.Loading) {
+                if (!settled && catalogEpoch(acc.id) == epoch && isCurrent(acc.id, section, sortOrder) && _uiState.value.rowLoads[categoryId] is LoadStatus.Loading) {
                     _uiState.update { it.copy(rowLoads = it.rowLoads - categoryId) }
                 }
             }
@@ -602,8 +840,9 @@ class XtreamHubViewModel @Inject constructor(
     fun loadMoreCategory(categoryId: String) {
         val acc = _uiState.value.selectedAccount ?: return
         val section = _uiState.value.section
+        val sortOrder = effectiveSortOrder(section)
         if (_uiState.value.hasMoreByCategory[categoryId] != true) return
-        val key = "${acc.id}|$section|$categoryId"
+        val key = itemsCacheKey(acc.id, section, sortOrder, categoryId)
         if (!inFlightCategories.add(key)) return
         val epoch = catalogEpoch(acc.id)
         viewModelScope.launch {
@@ -612,7 +851,7 @@ class XtreamHubViewModel @Inject constructor(
                 val offset = existing.size
                 // Bounded like the row's first window; a stalled page just ends paging for now.
                 val (more, hasMore) = BoundedLoad.run(LoadSurface.HUB_ROW) {
-                    fetchWindow(acc, section, categoryId, offset)
+                    fetchWindow(acc, section, sortOrder, categoryId, offset)
                 }.valueOrNull() ?: return@launch
                 // Dedup + no-progress guard. The row triggers loadMore as focus nears its end, so a
                 // window that returns rows ALREADY loaded (a stale index, or a tied ORDER BY
@@ -625,7 +864,8 @@ class XtreamHubViewModel @Inject constructor(
                 val merged = existing + fresh
                 itemsCache[key] = merged
                 val stillMore = hasMore && fresh.isNotEmpty()
-                if (_uiState.value.selectedAccountId == acc.id && _uiState.value.section == section) {
+                hasMoreCache[key] = stillMore
+                if (isCurrent(acc.id, section, sortOrder)) {
                     _uiState.update {
                         it.copy(
                             itemsByCategory = it.itemsByCategory + (categoryId to merged),
@@ -649,13 +889,14 @@ class XtreamHubViewModel @Inject constructor(
     private suspend fun fetchWindow(
         acc: XtreamAccount,
         section: XtreamSection,
+        sortOrder: VodSortOrder,
         categoryId: String,
         offset: Int,
         prefetch: Boolean = false,
     ): Pair<List<XtreamHubItem>, Boolean> {
         if (acc.isXtream() && matchIndex.builtAt(acc.id, section.matchKind) != null) {
             val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
-            val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, PAGE_SIZE + 1)
+            val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, PAGE_SIZE + 1, sortOrder)
             val page = rows.take(PAGE_SIZE)
             // Panels that ship no icons in the bulk list (or rows indexed before artwork was
             // known) get filled lazily: ask get_vod_info per null row, in list order, while the
@@ -686,7 +927,10 @@ class XtreamHubViewModel @Inject constructor(
                                 accountId = acc.id, streamId = r.sid
                             )
                         )
-                        XtreamHubItem(id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null, imdbRating = r.rating)
+                        XtreamHubItem(
+                            id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                            imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                        )
                     }
                     XtreamSection.SERIES -> {
                         val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
@@ -697,7 +941,10 @@ class XtreamHubViewModel @Inject constructor(
                                 accountId = acc.id, streamId = r.sid
                             )
                         )
-                        XtreamHubItem(id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null, detailType = "series", imdbRating = r.rating)
+                        XtreamHubItem(
+                            id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                            detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                        )
                     }
                 }
             }
@@ -735,7 +982,7 @@ class XtreamHubViewModel @Inject constructor(
                         XtreamHubItem(id, r.name, r.logo, isLive = true, contentId = id, streamUrl = r.url)
                     } to (rows.size > PAGE_SIZE)
                 }
-                XtreamSection.MOVIES -> contentDb.pageVod(acc.id, categoryId, offset, PAGE_SIZE + 1).let { rows ->
+                XtreamSection.MOVIES -> contentDb.pageVod(acc.id, categoryId, offset, PAGE_SIZE + 1, sortOrder).let { rows ->
                     val page = rows.take(PAGE_SIZE)
                     page.map { r ->
                         val id = XtreamItemRegistry.vodId(acc.id, r.sid)
@@ -745,10 +992,13 @@ class XtreamHubViewModel @Inject constructor(
                                 streamUrl = r.url, accountId = acc.id, streamId = r.sid
                             )
                         )
-                        XtreamHubItem(id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null)
-                    } to (rows.size > PAGE_SIZE)
+                        XtreamHubItem(
+                            id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null,
+                            year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
+                        )
+                    }.let { sortVodItemsIfNeeded(it, sortOrder) } to (rows.size > PAGE_SIZE)
                 }
-                XtreamSection.SERIES -> contentDb.pageSeries(acc.id, categoryId, offset, PAGE_SIZE + 1).let { rows ->
+                XtreamSection.SERIES -> contentDb.pageSeries(acc.id, categoryId, offset, PAGE_SIZE + 1, sortOrder).let { rows ->
                     val page = rows.take(PAGE_SIZE)
                     page.map { r ->
                         val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
@@ -759,15 +1009,19 @@ class XtreamHubViewModel @Inject constructor(
                                 accountId = acc.id, streamId = r.sid
                             )
                         )
-                        XtreamHubItem(id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null, detailType = "series")
-                    } to (rows.size > PAGE_SIZE)
+                        XtreamHubItem(
+                            id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null,
+                            detailType = "series",
+                            year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
+                        )
+                    }.let { sortVodItemsIfNeeded(it, sortOrder) } to (rows.size > PAGE_SIZE)
                 }
             }
         }
         // Fallbacks (Xtream before its index exists; Stalker VOD/series): the old full fetch,
         // once — bounded to one window for Xtream, see fetchCategoryItemsLegacy.
         if (offset > 0) return emptyList<XtreamHubItem>() to false
-        return fetchCategoryItemsLegacy(acc, section, categoryId) to false
+        return fetchCategoryItemsLegacy(acc, section, sortOrder, categoryId) to false
     }
 
     /**
@@ -811,6 +1065,7 @@ class XtreamHubViewModel @Inject constructor(
     private suspend fun fetchCategoryItems(
         acc: XtreamAccount,
         section: XtreamSection,
+        sortOrder: VodSortOrder,
         categoryId: String,
         key: String,
         prefetch: Boolean = false,
@@ -818,29 +1073,30 @@ class XtreamHubViewModel @Inject constructor(
     ) {
         if (catalogEpoch(acc.id) != epoch) return
         // The row's deadline starts with its permit: rows queued behind the slots wait on us, not the provider.
-        if (isCurrent(acc.id, section)) {
+        if (isCurrent(acc.id, section, sortOrder)) {
             _uiState.update { it.copy(rowLoads = it.rowLoads + (categoryId to BoundedLoad.begin(LoadSurface.HUB_ROW))) }
         }
         val outcome = BoundedLoad.run(
             surface = LoadSurface.HUB_ROW,
             isEmpty = { it.first.isEmpty() },
             report = mapOf("source_type" to acc.sourceType, "section" to section.name.lowercase()),
-        ) { fetchWindow(acc, section, categoryId, offset = 0, prefetch = prefetch) }
+        ) { fetchWindow(acc, section, sortOrder, categoryId, offset = 0, prefetch = prefetch) }
         if (catalogEpoch(acc.id) != epoch) return
         val window = outcome.valueOrNull()
         if (window == null) {
             // Failed or timed out: the row STAYS, with its Retry tile. Not cached — the next Retry asks again.
-            if (isCurrent(acc.id, section)) {
+            if (isCurrent(acc.id, section, sortOrder)) {
                 _uiState.update { it.copy(rowLoads = it.rowLoads + (categoryId to outcome.status)) }
             }
             return
         }
         val (items, hasMore) = window
         itemsCache[key] = items
-        // Publish only while this account/section is still on screen: a prefetch that lands after
+        hasMoreCache[key] = hasMore
+        // Publish only while this account/section/sort is still on screen: a prefetch that lands after
         // a switch would otherwise inject its items under a category id the new section may reuse.
         // Nothing is lost — the cache above serves them the moment the user comes back.
-        if (isCurrent(acc.id, section)) {
+        if (isCurrent(acc.id, section, sortOrder)) {
             _uiState.update {
                 it.copy(
                     itemsByCategory = it.itemsByCategory + (categoryId to items),
@@ -854,6 +1110,7 @@ class XtreamHubViewModel @Inject constructor(
     private suspend fun fetchCategoryItemsLegacy(
         acc: XtreamAccount,
         section: XtreamSection,
+        sortOrder: VodSortOrder,
         categoryId: String,
     ): List<XtreamHubItem> {
         // Xtream lands here only while its index is still building: keep just the first window —
@@ -874,31 +1131,67 @@ class XtreamHubViewModel @Inject constructor(
                 )
                 XtreamHubItem(id, ch.name, ch.logo, isLive = true, contentId = id, streamUrl = ch.streamUrl)
             }
-            XtreamSection.MOVIES -> client.vodMovies(acc, categoryId).getOrThrow().bounded().map { m ->
+            XtreamSection.MOVIES -> client.vodMovies(acc, categoryId).getOrThrow().map { m ->
                 val id = XtreamItemRegistry.vodId(acc.id, m.streamId)
+                val rating = m.rating?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
                 registry.register(
                     XtreamResolvedItem(
                         id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,
-                        imdbRating = m.rating?.toFloatOrNull(), streamUrl = m.streamUrl,
+                        imdbRating = rating, streamUrl = m.streamUrl,
                         accountId = acc.id, streamId = m.streamId
                     )
                 )
-                XtreamHubItem(id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null, imdbRating = m.rating?.toFloatOrNull())
-            }
-            XtreamSection.SERIES -> client.series(acc, categoryId).getOrThrow().bounded().map { s ->
+                XtreamHubItem(
+                    id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
+                    imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                )
+            }.let { sortVodItems(it, sortOrder) }.bounded()
+            XtreamSection.SERIES -> client.series(acc, categoryId).getOrThrow().map { s ->
                 val id = XtreamItemRegistry.seriesId(acc.id, s.seriesId)
+                val rating = s.rating?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
                 registry.register(
                     XtreamResolvedItem(
                         id = id, type = ContentType.SERIES, name = s.name, poster = s.poster,
-                        description = s.plot, imdbRating = s.rating?.toFloatOrNull(),
+                        description = s.plot, imdbRating = rating,
                         streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
                         accountId = acc.id, streamId = s.seriesId
                     )
                 )
-                XtreamHubItem(id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null, detailType = "series", imdbRating = s.rating?.toFloatOrNull())
-            }
+                XtreamHubItem(
+                    id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
+                    detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                )
+            }.let { sortVodItems(it, sortOrder) }.bounded()
         }
         return items
+    }
+
+    private fun sortVodItemsIfNeeded(items: List<XtreamHubItem>, sortOrder: VodSortOrder): List<XtreamHubItem> =
+        if (sortOrder == VodSortOrder.RELEASE_YEAR || sortOrder == VodSortOrder.RATING) {
+            sortVodItems(items, sortOrder)
+        } else {
+            items
+        }
+
+    private fun sortVodItems(items: List<XtreamHubItem>, sortOrder: VodSortOrder): List<XtreamHubItem> {
+        if (items.size <= 1 || sortOrder == VodSortOrder.PLAYLIST_ORDER) return items
+        return when (sortOrder) {
+            VodSortOrder.PLAYLIST_ORDER -> items
+            VodSortOrder.RECENTLY_ADDED -> items.sortedWith(
+                compareBy<XtreamHubItem> { if ((it.addedAt ?: 0L) > 0L) 0 else 1 }
+                    .thenByDescending { it.addedAt ?: 0L }
+            )
+            VodSortOrder.RATING -> items.sortedWith(
+                compareBy<XtreamHubItem> { if ((it.imdbRating ?: 0f) > 0f) 0 else 1 }
+                    .thenByDescending { it.imdbRating ?: 0f }
+            )
+            VodSortOrder.RELEASE_YEAR -> items.sortedWith(
+                compareBy<XtreamHubItem> { if ((it.year ?: 0) > 0) 0 else 1 }
+                    .thenByDescending { it.year ?: 0 }
+                    .thenBy { if ((it.imdbRating ?: 0f) > 0f) 0 else 1 }
+                    .thenByDescending { it.imdbRating ?: 0f }
+            )
+        }
     }
 
     /** Mark a channel as just-watched so it shows in Recent Channels and stays replayable. */

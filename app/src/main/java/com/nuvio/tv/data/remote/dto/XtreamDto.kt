@@ -139,7 +139,8 @@ data class XtreamSeriesDto(
     @FlexInt val tmdb: Int?,
     // panels send BOTH spellings; releaseDate is the one XUI populates
     @Json(name = "releaseDate") val releaseDate: String?,
-    @Json(name = "release_date") val releaseDateAlt: String?
+    @Json(name = "release_date") val releaseDateAlt: String?,
+    @Json(name = "last_modified") val lastModified: String? = null,
 )
 
 // action=get_vod_info&vod_id=X -> { info: {...}, movie_data: {...} }

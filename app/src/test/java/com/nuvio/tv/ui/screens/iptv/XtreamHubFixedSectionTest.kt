@@ -100,6 +100,9 @@ class XtreamHubFixedSectionTest {
         } else {
             SavedStateHandle()
         }
+        val mdbSettingsStore = mockk<com.nuvio.tv.data.local.MDBListSettingsDataStore>(relaxed = true) {
+            every { settings } returns flowOf(com.nuvio.tv.domain.model.MDBListSettings())
+        }
         return XtreamHubViewModel(
             store = store,
             clientFactory = factory,
@@ -113,6 +116,9 @@ class XtreamHubFixedSectionTest {
             matchIndex = matchIndex,
             posterEnricher = enricher,
             failover = failover,
+            metaRepository = mockk(relaxed = true),
+            mdbListRepository = mockk(relaxed = true),
+            mdbListSettingsDataStore = mdbSettingsStore,
             layoutPreferenceDataStore = layout,
             context = context,
             savedStateHandle = savedState,

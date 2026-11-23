@@ -17,6 +17,15 @@ interface TmdbApi {
         @Query("include_adult") includeAdult: Boolean = false
     ): Response<IptvMovieSearchResponse>
 
+    @GET("search/tv")
+    suspend fun searchTv(
+        @Query("api_key") apiKey: String,
+        @Query("query") query: String,
+        @Query("first_air_date_year") firstAirDateYear: Int? = null,
+        @Query("language") language: String,
+        @Query("include_adult") includeAdult: Boolean = false
+    ): Response<IptvTvSearchResponse>
+
     
     @GET("find/{external_id}")
     suspend fun findByExternalId(
