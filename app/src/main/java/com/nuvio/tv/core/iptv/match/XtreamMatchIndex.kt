@@ -162,7 +162,18 @@ class XtreamMatchIndex internal constructor(
         return decodeCacheString(raw)
     }
 
-    private val helper = object : SQLiteOpenHelper(context, "xtream_match.db", null, 9) {
+    private val helper = object : SQLiteOpenHelper(context, "xtream_match.db", null, 11) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            // Concurrent readers while background catalog syncs write chunks (matches IptvContentDb/EpgMirrorDb).
+            db.enableWriteAheadLogging()
+            // Apply before onUpgrade/onCreate so migrations and category sorts never fsync every
+            // commit or spill temporary B-trees onto slow TV flash storage.
+            runCatching { db.execSQL("PRAGMA synchronous = NORMAL") }
+            runCatching { db.execSQL("PRAGMA temp_store = MEMORY") }
+            runCatching { db.execSQL("PRAGMA cache_size = -4000") }
+        }
+
         /** The rebuildable index tables (items/keys/idx_meta/cats). tmdb_map and live_sid_history are not here. */
         private fun createIndexTables(db: SQLiteDatabase) {
             // v7 (Overlay Build Spec P1): items.entity_id — the channel's deterministic identity
@@ -211,8 +222,16 @@ class XtreamMatchIndex internal constructor(
                 }
                 if (oldVersion < 9) {
                     db.execSQL("ALTER TABLE items ADD COLUMN added_at INTEGER")
+                    db.execSQL("UPDATE idx_meta SET built_at = 0 WHERE kind IN ('movie', 'series')")
                 }
-                db.execSQL("UPDATE idx_meta SET built_at = 0 WHERE kind IN ('movie', 'series')")
+                if (oldVersion < 11) {
+                    // Drop v10 secondary sort indexes whose creation/maintenance caused heavy flash
+                    // I/O stalls on large WITHOUT ROWID catalogs; items_cat already narrows each
+                    // category slice so SQLite sorts it in RAM (temp_store = MEMORY) in milliseconds.
+                    db.execSQL("DROP INDEX IF EXISTS items_cat_added")
+                    db.execSQL("DROP INDEX IF EXISTS items_cat_rating")
+                    db.execSQL("DROP INDEX IF EXISTS items_cat_year")
+                }
                 return
             }
             if (oldVersion >= 4) {
@@ -301,7 +320,7 @@ class XtreamMatchIndex internal constructor(
      * removed. The Supabase copy of the mappings survives for other devices / a re-add.
      */
     suspend fun purge(provider: String) = withContext(Dispatchers.IO) {
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (t in listOf("items", "keys", "idx_meta", "tmdb_map", "tmdb_map_cursor", "cats", "live_sid_history")) {
                 db.delete(t, "provider = ?", arrayOf(cachePlaylistKey(provider)))
@@ -352,7 +371,7 @@ class XtreamMatchIndex internal constructor(
 
     /** Replaces one provider+kind's category list (fetched alongside the catalog build). */
     suspend fun replaceCategories(provider: String, kind: MatchKind, categories: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             db.delete("cats", "provider = ? AND kind = ?", arrayOf(cachePlaylistKey(provider), kind.slug))
             val st = db.compileStatement("INSERT OR REPLACE INTO cats(provider, kind, id, name, sort) VALUES(?,?,?,?,?)")
@@ -389,14 +408,13 @@ class XtreamMatchIndex internal constructor(
         limit: Int,
         sortOrder: VodSortOrder = VodSortOrder.PLAYLIST_ORDER,
     ): List<IndexedItem> = withContext(Dispatchers.IO) {
+        // items_cat narrows any category query to a compact slice, and PRAGMA temp_store = MEMORY
+        // keeps non-pos ORDER BY sorts in RAM. In SQLite, NULL sorts last in DESC order.
         val orderBy = when (sortOrder) {
             VodSortOrder.PLAYLIST_ORDER -> "pos, sid"
-            VodSortOrder.RECENTLY_ADDED ->
-                "CASE WHEN added_at IS NULL OR added_at <= 0 THEN 1 ELSE 0 END, added_at DESC, pos ASC, sid DESC"
-            VodSortOrder.RATING ->
-                "CASE WHEN rating IS NULL OR rating <= 0 THEN 1 ELSE 0 END, rating DESC, pos ASC, sid ASC"
-            VodSortOrder.RELEASE_YEAR ->
-                "CASE WHEN year IS NULL OR year <= 0 THEN 1 ELSE 0 END, year DESC, CASE WHEN rating IS NULL OR rating <= 0 THEN 1 ELSE 0 END, rating DESC, pos ASC, sid ASC"
+            VodSortOrder.RECENTLY_ADDED -> "added_at DESC, pos ASC, sid DESC"
+            VodSortOrder.RATING -> "rating DESC, pos ASC, sid ASC"
+            VodSortOrder.RELEASE_YEAR -> "year DESC, rating DESC, pos ASC, sid ASC"
         }
         val sql = if (categoryId == null)
             "SELECT sid, name, year, tmdb, ext, poster, category_id, epg_id, tv_archive, rating, added_at FROM items WHERE provider = ? AND kind = ? ORDER BY $orderBy LIMIT ? OFFSET ?"
@@ -525,7 +543,7 @@ class XtreamMatchIndex internal constructor(
 
     suspend fun rebuild(provider: String, kind: MatchKind, itemsIn: List<IndexedItem>) = withContext(Dispatchers.IO) {
         val items = itemsIn.mapIndexed { i, raw -> if (raw.pos == i) raw else raw.copy(pos = i) }
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             db.delete("items", "provider = ? AND kind = ?", arrayOf(cachePlaylistKey(provider), kind.slug))
             db.delete("keys", "provider = ? AND kind = ?", arrayOf(cachePlaylistKey(provider), kind.slug))
@@ -593,7 +611,7 @@ class XtreamMatchIndex internal constructor(
 
         // Deletes first: renamed rows' old name-keys and vanished rows. Then the (small) upsert
         // set rides the same chunked insert path as a full rebuild.
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (chunk in (diff.changedSids + diff.goneSids).chunked(500)) {
                 val ph = chunk.joinToString(",") { "?" }
@@ -663,7 +681,7 @@ class XtreamMatchIndex internal constructor(
             // First build (or a crashed one): clear leftovers so the stream is a clean rebuild.
             // idx_meta goes too, so builtAt reads null until finish() writes it (the caller's
             // "empty list on a first build is OK" check depends on that).
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
                 for (table in listOf("items", "keys", "idx_meta")) {
                     db.delete(table, "provider = ? AND kind = ?", arrayOf(cachePlaylistKey(provider), kind.slug))
@@ -719,7 +737,7 @@ class XtreamMatchIndex internal constructor(
             // Renamed rows' old name-keys must go before their new keys land (same order sync()
             // guarantees via its up-front delete).
             if (pendingChanged.isNotEmpty()) {
-                db.beginTransaction()
+                db.beginTransactionNonExclusive()
                 try {
                     for (chunk in pendingChanged.chunked(500)) {
                         val ph = chunk.joinToString(",") { "?" }
@@ -747,7 +765,7 @@ class XtreamMatchIndex internal constructor(
             val gone = ArrayList<Int>()
             for (i in existingSids.indices) if (!seen[i]) gone += existingSids[i]
             if (gone.isNotEmpty()) {
-                db.beginTransaction()
+                db.beginTransactionNonExclusive()
                 try {
                     for (chunk in gone.chunked(500)) {
                         val ph = chunk.joinToString(",") { "?" }
@@ -794,7 +812,7 @@ class XtreamMatchIndex internal constructor(
             // method's doc describes. Sorted by (k, sid) because `keys` is WITHOUT ROWID, so its
             // primary key IS the storage B-tree and catalog-order inserts land at random leaves.
             val keyRows = sortedKeyRows(chunk)
-            db.beginTransaction()
+            db.beginTransactionNonExclusive()
             try {
                 // UPDATE-then-INSERT rather than INSERT OR REPLACE: an existing row's poster must
                 // survive an incoming null (B-style panels ship empty bulk icons; the stored value
@@ -808,9 +826,12 @@ class XtreamMatchIndex internal constructor(
                 for (it in chunk) {
                     // Live rows carry their identity; VOD/series identity is a different problem (TMDB).
                     val entity = if (kind == MatchKind.LIVE) com.nuvio.tv.core.iptv.identity.IptvIdentity.entityId(provider, it.name, it.epgId) else null
+                    val validYear = it.year?.takeIf { y -> y > 0 }
+                    val validRating = it.rating?.takeIf { r -> r.isFinite() && r > 0f }
+                    val validAddedAt = it.addedAt?.takeIf { a -> a > 0L }
                     updStmt.clearBindings()
                     updStmt.bindString(1, it.name)
-                    if (it.year != null) updStmt.bindLong(2, it.year.toLong()) else updStmt.bindNull(2)
+                    if (validYear != null) updStmt.bindLong(2, validYear.toLong()) else updStmt.bindNull(2)
                     if (it.tmdb != null) updStmt.bindLong(3, it.tmdb.toLong()) else updStmt.bindNull(3)
                     if (it.ext != null) updStmt.bindString(4, it.ext) else updStmt.bindNull(4)
                     if (it.poster != null) updStmt.bindString(5, it.poster) else updStmt.bindNull(5)
@@ -819,14 +840,14 @@ class XtreamMatchIndex internal constructor(
                     updStmt.bindLong(8, if (it.hasArchive) 1L else 0L)
                     updStmt.bindLong(9, it.pos.toLong())
                     if (entity != null) updStmt.bindString(10, entity) else updStmt.bindNull(10)
-                    if (it.rating != null) updStmt.bindDouble(11, it.rating.toDouble()) else updStmt.bindNull(11)
-                    if (it.addedAt != null) updStmt.bindLong(12, it.addedAt) else updStmt.bindNull(12)
+                    if (validRating != null) updStmt.bindDouble(11, validRating.toDouble()) else updStmt.bindNull(11)
+                    if (validAddedAt != null) updStmt.bindLong(12, validAddedAt) else updStmt.bindNull(12)
                     updStmt.bindString(13, cachePlaylistKey(provider)); updStmt.bindString(14, kind.slug); updStmt.bindLong(15, it.sid.toLong())
                     if (updStmt.executeUpdateDelete() == 0) {
                         insStmt.clearBindings()
                         insStmt.bindString(1, cachePlaylistKey(provider)); insStmt.bindString(2, kind.slug); insStmt.bindLong(3, it.sid.toLong())
                         insStmt.bindString(4, it.name)
-                        if (it.year != null) insStmt.bindLong(5, it.year.toLong()) else insStmt.bindNull(5)
+                        if (validYear != null) insStmt.bindLong(5, validYear.toLong()) else insStmt.bindNull(5)
                         if (it.tmdb != null) insStmt.bindLong(6, it.tmdb.toLong()) else insStmt.bindNull(6)
                         if (it.ext != null) insStmt.bindString(7, it.ext) else insStmt.bindNull(7)
                         if (it.poster != null) insStmt.bindString(8, it.poster) else insStmt.bindNull(8)
@@ -835,8 +856,8 @@ class XtreamMatchIndex internal constructor(
                         insStmt.bindLong(11, if (it.hasArchive) 1L else 0L)
                         insStmt.bindLong(12, it.pos.toLong())
                         if (entity != null) insStmt.bindString(13, entity) else insStmt.bindNull(13)
-                        if (it.rating != null) insStmt.bindDouble(14, it.rating.toDouble()) else insStmt.bindNull(14)
-                        if (it.addedAt != null) insStmt.bindLong(15, it.addedAt) else insStmt.bindNull(15)
+                        if (validRating != null) insStmt.bindDouble(14, validRating.toDouble()) else insStmt.bindNull(14)
+                        if (validAddedAt != null) insStmt.bindLong(15, validAddedAt) else insStmt.bindNull(15)
                         insStmt.executeInsert()
                     }
                     if (entity != null) {
@@ -875,7 +896,7 @@ class XtreamMatchIndex internal constructor(
     }
 
     private fun writeMeta(provider: String, kind: MatchKind, itemCount: Int, addedCount: Int) {
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             val previousLastAdded = db.rawQuery(
                 "SELECT last_added_at FROM idx_meta WHERE provider = ? AND kind = ?",
@@ -1035,7 +1056,7 @@ class XtreamMatchIndex internal constructor(
      */
     suspend fun applyPulledPage(owner: String, provider: String, rows: List<RemoteMapping>, cursor: MatchMapCursor): Int = withContext(Dispatchers.IO) {
         var applied = 0
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (row in rows) {
                 val local = db.rawQuery(

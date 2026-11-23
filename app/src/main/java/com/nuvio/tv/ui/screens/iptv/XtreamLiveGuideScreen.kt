@@ -73,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -157,6 +158,9 @@ fun LiveGuide(
     onOpenAccountPicker: (() -> Unit)? = null,
     autoFocusCategories: Boolean = false,
     externalCategoryFocus: FocusRequester? = null,
+    suppressFocusSideEffects: Boolean = false,
+    sidebarRestoreToken: Int = 0,
+    onSidebarRestoreHandled: () -> Unit = {},
     viewModel: XtreamLiveGuideViewModel = hiltViewModel(),
 ) {
     val playbackViewModel: CleanLiveGuidePlaybackViewModel = hiltViewModel()
@@ -195,15 +199,38 @@ fun LiveGuide(
     // Moving right off the category list hands the whole width to the guide: the category column
     // collapses instantaneously (zero per-frame relayout jank on constrained Fire TV hardware) and
     // the timeline gains roughly two more half-hour columns. LEFT brings it back.
-    val categoryListFocus = externalCategoryFocus ?: remember { FocusRequester() }
+    // Keep categoryListState and per-category FocusRequesters hoisted outside `if (!inCategory)`
+    // so collapsing/re-expanding the column preserves scroll position and returns focus to the
+    // exact active category instead of resetting to row 0.
+    val categoryListFocus = remember { FocusRequester() }
+    val categoryListState = rememberLazyListState()
+    val categoryFocusRequesters = remember(account.id) { mutableMapOf<String, FocusRequester>() }
     var inCategory by remember(uiState.selectedCategoryId) { mutableStateOf(false) }
     var pendingCategoryFocus by remember { mutableStateOf(false) }
     val categoryColWidth = if (inCategory) 0.dp else CATEGORY_COL_WIDTH
-    LaunchedEffect(pendingCategoryFocus, inCategory) {
-        if (pendingCategoryFocus && !inCategory) {
-            withFrameNanos { }
-            if (categoryListFocus.requestFocusOrFalse()) pendingCategoryFocus = false
+    fun requestSelectedCategoryFocus(): Boolean {
+        val selectedId = uiState.selectedCategoryId
+        val primary = selectedId?.let { categoryFocusRequesters[it] }
+        val fallback = uiState.categories.firstOrNull()?.id?.let { categoryFocusRequesters[it] }
+        return (primary != null && primary.requestFocusOrFalse()) ||
+            (fallback != null && fallback.requestFocusOrFalse()) ||
+            categoryListFocus.requestFocusOrFalse()
+    }
+    val latestOnSidebarRestoreHandled by rememberUpdatedState(onSidebarRestoreHandled)
+    LaunchedEffect(pendingCategoryFocus, inCategory, uiState.selectedCategoryId, uiState.categories.size) {
+        if (!pendingCategoryFocus || inCategory || uiState.categories.isEmpty()) return@LaunchedEffect
+        val targetIndex = uiState.categories
+            .indexOfFirst { it.id == uiState.selectedCategoryId }
+            .coerceAtLeast(0)
+        withFrameNanos { }
+        if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+            categoryListState.scrollToItem(targetIndex)
         }
+        GuideFocusRequestLoop.requestUntilLanded {
+            requestSelectedCategoryFocus()
+        }
+        pendingCategoryFocus = false
+        latestOnSidebarRestoreHandled()
     }
     fun exitCategory() {
         inCategory = false
@@ -220,6 +247,29 @@ fun LiveGuide(
         ?.let { channelRowRequesters[it]?.requestFocusOrFalse() } == true
     val distinctChannels = remember(uiState.channels) { uiState.channels.distinctBy { it.contentId } }
     val channelById = remember(distinctChannels) { distinctChannels.associateBy { it.contentId } }
+    var lastHandledSidebarRestoreToken by remember { mutableIntStateOf(sidebarRestoreToken) }
+    LaunchedEffect(sidebarRestoreToken) {
+        if (sidebarRestoreToken == lastHandledSidebarRestoreToken) return@LaunchedEffect
+        lastHandledSidebarRestoreToken = sidebarRestoreToken
+        if (fullscreen) {
+            latestOnSidebarRestoreHandled()
+        } else if (inCategory) {
+            val focusedEntityId = uiState.focusedChannel?.entityId
+            withFrameNanos { }
+            if (focusedEntityId != null) {
+                val index = distinctChannels.indexOfFirst { it.entityId == focusedEntityId }
+                if (index >= 0 && channelListState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    channelListState.scrollToItem(index)
+                }
+            }
+            GuideFocusRequestLoop.requestUntilLanded {
+                requestFocusedChannel() || firstChannelFocus.requestFocusOrFalse() || channelListFocus.requestFocusOrFalse()
+            }
+            latestOnSidebarRestoreHandled()
+        } else {
+            pendingCategoryFocus = true
+        }
+    }
     var pendingRestoreEntityId by remember(account.id, uiState.selectedCategoryId) { mutableStateOf<String?>(null) }
     LaunchedEffect(pendingRestoreEntityId, distinctChannels) {
         val origin = pendingRestoreEntityId ?: return@LaunchedEffect
@@ -714,8 +764,13 @@ fun LiveGuide(
         }
         LaunchedEffect(uiState.categories.isNotEmpty(), fullscreen, inCategory, autoFocusCategories) {
             if (autoFocusCategories && !initialCategoryFocusDone && !fullscreen && !inCategory && uiState.categories.isNotEmpty()) {
-                withFrameNanos { }
-                if (categoryListFocus.requestFocusOrFalse()) {
+                val targetIndex = uiState.categories
+                    .indexOfFirst { it.id == uiState.selectedCategoryId }
+                    .coerceAtLeast(0)
+                if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+                    categoryListState.scrollToItem(targetIndex)
+                }
+                if (GuideFocusRequestLoop.requestUntilLanded { requestSelectedCategoryFocus() }) {
                     initialCategoryFocusDone = true
                 }
             }
@@ -744,15 +799,23 @@ fun LiveGuide(
                                 .background(TiviMateStyle.Divider),
                         )
                     }
+                    val selectedCategoryFocus = uiState.selectedCategoryId?.let {
+                        categoryFocusRequesters.getOrPut(it) { FocusRequester() }
+                    } ?: FocusRequester.Default
                     LazyColumn(
+                        state = categoryListState,
                         modifier = Modifier
                             .fillMaxSize()
                             .focusRequester(categoryListFocus)
-                            .focusRestorer(),
+                            .then(externalCategoryFocus?.let { Modifier.focusRequester(it) } ?: Modifier)
+                            .focusRestorer(selectedCategoryFocus),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         itemsIndexed(uiState.categories, key = { _, it -> it.id }) { index, cat ->
+                            val categoryRequester = remember(cat.id) {
+                                categoryFocusRequesters.getOrPut(cat.id) { FocusRequester() }
+                            }
                             GuideCategoryRow(
                                 label = if (cat.special == GuideSpecial.SEARCH && uiState.searchQuery.isNotBlank()) {
                                     stringResource(R.string.iptv_guide_search_query, uiState.searchQuery)
@@ -760,14 +823,18 @@ fun LiveGuide(
                                     cat.special?.labelRes?.let { stringResource(it) } ?: cat.name
                                 },
                                 selected = cat.id == uiState.selectedCategoryId,
+                                focusRequester = categoryRequester,
                                 rightFocus = channelListFocus,
                                 // First category routes UP back to the active tab so the tabs stay reachable.
                                 upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null,
                                 onFocused = {
-                                    // A category can regain focus while the guide is being revealed.
-                                    // Let the on-screen replay's row finish restoring first.
+                                    // A category can regain focus while the guide is being revealed,
+                                    // while the left sidebar is closing, or while focus is being
+                                    // restored back to the active category.
                                     if (!fullscreen && !restoreAfterFullscreen &&
-                                        pendingRestoreEntityId == null && replayOriginChannelId == null
+                                        !suppressFocusSideEffects &&
+                                        pendingRestoreEntityId == null && replayOriginChannelId == null &&
+                                        (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
                                     ) {
                                         viewModel.selectCategory(cat.id)
                                     }
@@ -885,16 +952,31 @@ fun LiveGuide(
                         },
                         height = 280.dp
                     )
-                    else -> LazyColumn(
-                        state = channelListState,
-                        modifier = Modifier.fillMaxSize()
-                            .focusRequester(channelListFocus)
-                            // Focus arriving anywhere in the guide means the viewer has committed
-                            // to this category — give the grid the width.
-                            .onFocusChanged { if (it.hasFocus) inCategory = true }
-                            .focusRestorer(firstChannelFocus),
-                        contentPadding = PaddingValues(bottom = NuvioTheme.spacing.xxl)
-                    ) {
+                    else -> {
+                        val activeChannelFocus = uiState.focusedChannel?.entityId?.let {
+                            channelRowRequesters.getOrPut(it) { FocusRequester() }
+                        } ?: firstChannelFocus
+                        LazyColumn(
+                            state = channelListState,
+                            modifier = Modifier.fillMaxSize()
+                                .focusRequester(channelListFocus)
+                                .then(
+                                    if (inCategory) {
+                                        externalCategoryFocus?.let { Modifier.focusRequester(it) } ?: Modifier
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                // Focus arriving anywhere in the guide means the viewer has committed
+                                // to this category — give the grid the width.
+                                .onFocusChanged {
+                                    if (it.hasFocus && !inCategory && !pendingCategoryFocus && !suppressFocusSideEffects) {
+                                        inCategory = true
+                                    }
+                                }
+                                .focusRestorer(activeChannelFocus),
+                            contentPadding = PaddingValues(bottom = NuvioTheme.spacing.xxl)
+                        ) {
                         // Dedup once per channels list change so focus/EPG updates don't re-allocate O(N).
                         itemsIndexed(distinctChannels, key = { _, it -> it.contentId }) { index, ch ->
                             val isPlaying = ch.contentId == playingContentId
@@ -921,7 +1003,11 @@ fun LiveGuide(
                                 lockFocus = fullscreen,
                                 // While fullscreen the aimed channel moves only by zapping/the channel
                                 // list; a focus landing on a hidden row must not re-aim it (F08).
-                                onFocused = { if (!fullscreen) viewModel.onChannelFocused(ch, index) },
+                                onFocused = {
+                                    if (!fullscreen && !suppressFocusSideEffects && !pendingCategoryFocus) {
+                                        viewModel.onChannelFocused(ch, index)
+                                    }
+                                },
                                 // OK: tune the preview; OK on the tuned channel: go fullscreen.
                                 onClick = {
                                     when {
@@ -983,6 +1069,7 @@ fun LiveGuide(
                                     GuideTimeTravel.nowFraction(windowStartMs, nowMs)
                                 } else null,
                             )
+                        }
                         }
                     }
                 }
@@ -1287,7 +1374,7 @@ fun LiveGuide(
             fun restoreFavoriteFocus() {
                 if (fullscreen) fullscreenAnchor.requestFocusOrFalse()
                 else if (!requestFocusedChannel() && !channelListFocus.requestFocusOrFalse()) {
-                    categoryListFocus.requestFocusOrFalse()
+                    requestSelectedCategoryFocus()
                 }
             }
             NuvioUndoToast(
@@ -1321,7 +1408,7 @@ fun LiveGuide(
                         if (!requestFocusedChannel()) {
                             channelListFocus.requestFocusOrFalse()
                         }
-                    is GuideHideUndoPolicy.Target.Group -> runCatching { categoryListFocus.requestFocus() }
+                    is GuideHideUndoPolicy.Target.Group -> requestSelectedCategoryFocus()
                 }
             }
             NuvioUndoToast(
@@ -1505,6 +1592,7 @@ private fun GuidePlaylistHeader(
 private fun GuideCategoryRow(
     label: String,
     selected: Boolean,
+    focusRequester: FocusRequester,
     rightFocus: FocusRequester,
     upFocus: FocusRequester? = null,
     onFocused: () -> Unit,
@@ -1518,6 +1606,7 @@ private fun GuideCategoryRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
+            .focusRequester(focusRequester)
             .focusProperties {
                 right = rightFocus
                 if (upFocus != null) up = upFocus

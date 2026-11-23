@@ -1,9 +1,8 @@
 package com.nuvio.tv.ui.screens.iptv
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,13 +38,16 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,13 +78,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import coil3.compose.rememberAsyncImagePainter
+import coil3.memory.MemoryCache
+import coil3.network.HttpException
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.nuvio.tv.R
+import com.nuvio.tv.core.image.CustomPosterFallbackInterceptor
 import com.nuvio.tv.core.iptv.LoadStatus
 import com.nuvio.tv.core.iptv.match.VodSortOrder
 import com.nuvio.tv.ui.components.EmptyScreenState
@@ -94,8 +101,14 @@ import com.nuvio.tv.ui.screens.settings.SettingsActionRow
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.util.contentTextDirection
 import com.nuvio.tv.ui.util.localizedGenreLabel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
 
 /**
  * TiviMate-inspired Movies & Series browser:
@@ -109,20 +122,29 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun TiviMateVodBrowser(
     uiState: XtreamHubUiState,
+    heroPreviewFlow: StateFlow<VodHeroPreview?> = remember { MutableStateFlow(null) },
     accountName: String,
     showAccountHeader: Boolean,
     onOpenAccountPicker: () -> Unit,
     onSelectSortOrder: (VodSortOrder) -> Unit = {},
     onActivate: (XtreamHubItem) -> Unit,
-    onFocusVodItem: (XtreamHubItem?) -> Unit = {},
+    onFocusVodItem: (XtreamHubItem?, Boolean) -> Unit = { _, _ -> },
     onRetry: () -> Unit,
     onLoadCategory: (String) -> Unit,
     onRetryCategory: (String) -> Unit,
     onPrefetchCategory: (String) -> Unit,
     onLoadMoreCategory: (String) -> Unit,
+    returnCardId: String?,
+    restoreReturnCard: Boolean = returnCardId != null,
+    onReturnFocusHandled: () -> Unit,
     topUpFocusRequester: FocusRequester? = null,
     autoFocusCategories: Boolean = true,
     categoryListFocusRequester: FocusRequester? = null,
+    showInlineSortChip: Boolean = true,
+    externalSortFocusRequester: FocusRequester? = null,
+    suppressFocusSideEffects: Boolean = false,
+    sidebarRestoreToken: Int = 0,
+    onSidebarRestoreHandled: () -> Unit = {},
 ) {
     val pageStatus = rememberEffectiveLoadStatus(uiState.categoriesLoad)
     when {
@@ -137,6 +159,7 @@ internal fun TiviMateVodBrowser(
         else -> {
             TiviMateVodBrowserContent(
                 uiState = uiState,
+                heroPreviewFlow = heroPreviewFlow,
                 accountName = accountName,
                 showAccountHeader = showAccountHeader,
                 onOpenAccountPicker = onOpenAccountPicker,
@@ -147,9 +170,17 @@ internal fun TiviMateVodBrowser(
                 onRetryCategory = onRetryCategory,
                 onPrefetchCategory = onPrefetchCategory,
                 onLoadMoreCategory = onLoadMoreCategory,
+                returnCardId = returnCardId,
+                restoreReturnCard = restoreReturnCard,
+                onReturnFocusHandled = onReturnFocusHandled,
                 topUpFocusRequester = topUpFocusRequester,
                 autoFocusCategories = autoFocusCategories,
                 categoryListFocusRequester = categoryListFocusRequester,
+                showInlineSortChip = showInlineSortChip,
+                externalSortFocusRequester = externalSortFocusRequester,
+                suppressFocusSideEffects = suppressFocusSideEffects,
+                sidebarRestoreToken = sidebarRestoreToken,
+                onSidebarRestoreHandled = onSidebarRestoreHandled,
             )
         }
     }
@@ -158,22 +189,31 @@ internal fun TiviMateVodBrowser(
 @Composable
 private fun TiviMateVodBrowserContent(
     uiState: XtreamHubUiState,
+    heroPreviewFlow: StateFlow<VodHeroPreview?>,
     accountName: String,
     showAccountHeader: Boolean,
     onOpenAccountPicker: () -> Unit,
     onSelectSortOrder: (VodSortOrder) -> Unit,
     onActivate: (XtreamHubItem) -> Unit,
-    onFocusVodItem: (XtreamHubItem?) -> Unit,
+    onFocusVodItem: (XtreamHubItem?, Boolean) -> Unit,
     onLoadCategory: (String) -> Unit,
     onRetryCategory: (String) -> Unit,
     onPrefetchCategory: (String) -> Unit,
     onLoadMoreCategory: (String) -> Unit,
+    returnCardId: String?,
+    restoreReturnCard: Boolean,
+    onReturnFocusHandled: () -> Unit,
     topUpFocusRequester: FocusRequester?,
     autoFocusCategories: Boolean,
     categoryListFocusRequester: FocusRequester?,
+    showInlineSortChip: Boolean,
+    externalSortFocusRequester: FocusRequester?,
+    suppressFocusSideEffects: Boolean,
+    sidebarRestoreToken: Int,
+    onSidebarRestoreHandled: () -> Unit,
 ) {
     val categories = uiState.categories
-    var selectedCategoryId by remember(uiState.selectedAccountId, uiState.section) {
+    var selectedCategoryId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
         mutableStateOf(categories.firstOrNull()?.id)
     }
     LaunchedEffect(categories) {
@@ -190,7 +230,8 @@ private fun TiviMateVodBrowserContent(
         categories.indexOfFirst { it.id == activeCategoryId }.coerceAtLeast(0)
     }
 
-    // Load active category immediately on cache hit, or with tiny 110ms debounce while scrolling categories.
+    // Load the active category immediately on initial entry or cache hit; use a tiny 90ms debounce
+    // only while scrolling across categories, and defer prefetch so the visible posters win the pipe.
     LaunchedEffect(
         uiState.selectedAccountId,
         uiState.section,
@@ -200,8 +241,10 @@ private fun TiviMateVodBrowserContent(
     ) {
         val id = activeCategoryId ?: return@LaunchedEffect
         val alreadyLoaded = uiState.itemsByCategory.containsKey(id)
-        if (!alreadyLoaded) delay(110L)
+        val isInitialLoad = uiState.itemsByCategory.isEmpty()
+        if (!alreadyLoaded && !isInitialLoad) delay(90L)
         onLoadCategory(id)
+        delay(250L)
         for (offset in 1..VOD_PREFETCH_LOOKAHEAD) {
             val next = categories.getOrNull(activeCategoryIndex + offset) ?: break
             onPrefetchCategory(next.id)
@@ -216,15 +259,35 @@ private fun TiviMateVodBrowserContent(
         activeCategoryId?.let { uiState.rowLoads[it] } ?: LoadStatus.Idle,
     )
 
-    var inGrid by remember(uiState.selectedAccountId, uiState.section) { mutableStateOf(false) }
+    // Single stable state instances (not keyed on section/account) so remembered focus lambdas
+    // like exitGridToCategories / enterGrid never mutate a stale MutableState after switching tabs.
+    var inGrid by remember { mutableStateOf(returnCardId != null) }
     var showSortDialog by remember { mutableStateOf(false) }
-    var pendingCategoryFocus by remember(uiState.selectedAccountId, uiState.section, autoFocusCategories) {
-        mutableStateOf(autoFocusCategories)
-    }
+    var pendingCategoryFocus by remember { mutableStateOf(autoFocusCategories && returnCardId == null) }
     var pendingGridFocus by remember { mutableStateOf(false) }
     var pendingSortButtonFocus by remember { mutableStateOf(false) }
-    var focusedItemIndex by remember(uiState.selectedAccountId, uiState.section, activeCategoryId, uiState.vodSortOrder) {
+    var lastScopeKey by remember { mutableStateOf(uiState.selectedAccountId to uiState.section) }
+    LaunchedEffect(uiState.selectedAccountId, uiState.section) {
+        val scopeKey = uiState.selectedAccountId to uiState.section
+        if (lastScopeKey != scopeKey) {
+            lastScopeKey = scopeKey
+            if (returnCardId == null) {
+                inGrid = false
+                pendingGridFocus = false
+                pendingCategoryFocus = autoFocusCategories
+            }
+        }
+    }
+    // Held as IntState without reading `.intValue` in this scope so D-pad focus moves inside the
+    // grid NEVER recompose TiviMateVodBrowserContent, the category sidebar, or LazyVerticalGrid.
+    val focusedItemIndexState = remember(uiState.selectedAccountId, uiState.section, activeCategoryId, uiState.vodSortOrder) {
         mutableIntStateOf(0)
+    }
+    var focusedCardId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+        mutableStateOf<String?>(null)
+    }
+    var lastGridCategoryKey by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+        mutableStateOf<String?>(null)
     }
 
     val categoryListState = rememberLazyListState()
@@ -234,12 +297,72 @@ private fun TiviMateVodBrowserContent(
     }
     val gridContainerFocus = remember { FocusRequester() }
     val firstGridItemFocus = remember { FocusRequester() }
+    val focusedCardFocus = remember { FocusRequester() }
+    val returnCardFocus = remember { FocusRequester() }
     val sortButtonFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
 
     LaunchedEffect(activeCategoryId, uiState.vodSortOrder) {
-        gridState.scrollToItem(0)
-        focusedItemIndex = 0
+        val key = activeCategoryId?.let { "$it|${uiState.vodSortOrder.name}" } ?: return@LaunchedEffect
+        val changed = lastGridCategoryKey != null && lastGridCategoryKey != key
+        lastGridCategoryKey = key
+        if (changed && returnCardId == null) {
+            gridState.scrollToItem(0)
+            focusedItemIndexState.intValue = 0
+            focusedCardId = null
+        }
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val latestOnReturnFocusHandled by rememberUpdatedState(onReturnFocusHandled)
+    val latestOnSidebarRestoreHandled by rememberUpdatedState(onSidebarRestoreHandled)
+    val returnIndex = remember(items, returnCardId) {
+        if (returnCardId == null) -1 else items.indexOfFirst { it.cardId == returnCardId }
+    }
+    LaunchedEffect(returnCardId, restoreReturnCard, returnIndex, loaded, rowStatus, lifecycle) {
+        if (returnCardId == null || !restoreReturnCard || (!loaded && rowStatus !is LoadStatus.Failed)) {
+            return@LaunchedEffect
+        }
+        lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+        pendingCategoryFocus = false
+        pendingGridFocus = false
+        inGrid = true
+        if (returnIndex >= 0) {
+            focusedItemIndexState.intValue = returnIndex
+            focusedCardId = returnCardId
+        }
+        // Let LazyVerticalGrid lay out its restored scroll position before deciding whether to scroll.
+        withFrameNanos { }
+        if (returnIndex >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.key == returnCardId }) {
+            gridState.scrollToItem(returnIndex)
+        }
+        val requester = when {
+            returnIndex > 0 -> returnCardFocus
+            items.isNotEmpty() -> firstGridItemFocus
+            rowStatus is LoadStatus.Failed -> retryFocus
+            else -> null
+        }
+        if (requester != null) {
+            repeat(15) {
+                withFrameNanos { }
+                if (requester.requestFocusOrFalse()) {
+                    latestOnReturnFocusHandled()
+                    return@LaunchedEffect
+                }
+            }
+        }
+        latestOnReturnFocusHandled()
+    }
+
+    var lastHandledSidebarRestoreToken by remember { mutableIntStateOf(sidebarRestoreToken) }
+    LaunchedEffect(sidebarRestoreToken) {
+        if (sidebarRestoreToken == lastHandledSidebarRestoreToken) return@LaunchedEffect
+        lastHandledSidebarRestoreToken = sidebarRestoreToken
+        if (inGrid) {
+            pendingGridFocus = true
+        } else {
+            pendingCategoryFocus = true
+        }
     }
 
     LaunchedEffect(pendingSortButtonFocus, showSortDialog) {
@@ -250,54 +373,105 @@ private fun TiviMateVodBrowserContent(
         }
     }
 
-    LaunchedEffect(pendingCategoryFocus, inGrid, activeCategoryId, categories.size) {
+    LaunchedEffect(pendingCategoryFocus, inGrid, activeCategoryId, categories.size, sidebarRestoreToken) {
         if (!pendingCategoryFocus || inGrid || categories.isEmpty()) return@LaunchedEffect
+        val targetIndex = activeCategoryIndex.coerceIn(0, categories.lastIndex)
         withFrameNanos { }
-        val target = activeCategoryId?.let { categoryFocusRequesters[it] }
-        val landed = target?.requestFocusOrFalse() == true ||
-            (categories.firstOrNull()?.id?.let { categoryFocusRequesters[it]?.requestFocusOrFalse() } == true)
-        if (landed) {
-            pendingCategoryFocus = false
+        if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+            categoryListState.scrollToItem(targetIndex)
         }
+        val firstCatId = categories.firstOrNull()?.id
+        for (attempt in 0 until 12) {
+            withFrameNanos { }
+            val primaryTarget = activeCategoryId?.let { categoryFocusRequesters[it] }
+            val fallbackTarget = firstCatId?.let { categoryFocusRequesters[it] }
+            val landed = (primaryTarget != null && primaryTarget.requestFocusOrFalse()) ||
+                (fallbackTarget != null && fallbackTarget.requestFocusOrFalse())
+            if (landed) break
+        }
+        pendingCategoryFocus = false
+        latestOnSidebarRestoreHandled()
     }
 
-    LaunchedEffect(pendingGridFocus, inGrid, items.size) {
-        if (!pendingGridFocus || !inGrid) return@LaunchedEffect
-        withFrameNanos { }
-        val landed = when {
+    fun requestActiveGridCardFocus(): Boolean {
+        val targetCardId = focusedCardId
+        val targetIndex = targetCardId?.let { id -> items.indexOfFirst { it.cardId == id } } ?: -1
+        return when {
+            targetIndex > 0 && focusedCardFocus.requestFocusOrFalse() -> true
             items.isNotEmpty() -> firstGridItemFocus.requestFocusOrFalse() || gridContainerFocus.requestFocusOrFalse()
             rowStatus is LoadStatus.Failed -> retryFocus.requestFocusOrFalse()
             else -> false
         }
-        if (landed || (!loaded && rowStatus is LoadStatus.Failed)) {
+    }
+
+    LaunchedEffect(pendingGridFocus, inGrid, items.size, loaded, rowStatus, sidebarRestoreToken) {
+        if (!pendingGridFocus) return@LaunchedEffect
+        if (!loaded && rowStatus !is LoadStatus.Failed) return@LaunchedEffect
+        val targetCardId = focusedCardId
+        val targetIndex = targetCardId?.let { id -> items.indexOfFirst { it.cardId == id } } ?: -1
+        withFrameNanos { }
+        if (targetIndex >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.key == targetCardId }) {
+            gridState.scrollToItem(targetIndex)
+        } else if (targetIndex < 0 && items.isNotEmpty() && gridState.layoutInfo.visibleItemsInfo.none { it.index == 0 }) {
+            gridState.scrollToItem(0)
+        }
+        var landed = false
+        for (attempt in 0 until 12) {
+            withFrameNanos { }
+            landed = requestActiveGridCardFocus()
+            if (landed) break
+        }
+        if (landed && !inGrid) {
+            inGrid = true
+        }
+        pendingGridFocus = false
+        latestOnSidebarRestoreHandled()
+    }
+
+    val exitGridToCategories = remember {
+        {
             pendingGridFocus = false
+            inGrid = false
+            pendingCategoryFocus = true
         }
     }
 
-    fun exitGridToCategories() {
-        inGrid = false
-        pendingCategoryFocus = true
-    }
-
-    fun enterGrid() {
-        if (!inGrid) {
-            inGrid = true
-            pendingGridFocus = true
-        } else if (items.isNotEmpty()) {
-            firstGridItemFocus.requestFocusOrFalse()
+    val latestLoaded by rememberUpdatedState(loaded)
+    val latestRowStatus by rememberUpdatedState(rowStatus)
+    val latestRequestActiveGridCardFocus by rememberUpdatedState(::requestActiveGridCardFocus)
+    val enterGrid = remember {
+        {
+            pendingCategoryFocus = false
+            if (latestLoaded || latestRowStatus is LoadStatus.Failed) {
+                // Move focus into the grid BEFORE collapsing the category column: removing a
+                // currently-focused VodCategoryRow from composition causes Compose to bounce focus
+                // back up to the first focusable node in the window (the top "Live TV" tab).
+                if (latestRequestActiveGridCardFocus()) {
+                    inGrid = true
+                    pendingGridFocus = false
+                } else {
+                    pendingGridFocus = true
+                }
+            } else {
+                pendingGridFocus = true
+            }
         }
     }
 
     BackHandler(enabled = inGrid) { exitGridToCategories() }
 
-    val focusedItem = items.getOrNull(focusedItemIndex) ?: items.firstOrNull()
     val latestOnFocusVodItem by rememberUpdatedState(onFocusVodItem)
-    LaunchedEffect(focusedItem?.cardId, uiState.selectedAccountId, uiState.section) {
-        latestOnFocusVodItem(focusedItem)
+    LaunchedEffect(items, inGrid, uiState.selectedAccountId, uiState.section) {
+        snapshotFlow {
+            items.getOrNull(focusedItemIndexState.intValue) ?: items.firstOrNull()
+        }
+            .distinctUntilChangedBy { it?.cardId }
+            .collect { item ->
+                latestOnFocusVodItem(item, inGrid)
+            }
     }
 
     val columns = if (inGrid) VOD_GRID_COLS_FULL else VOD_GRID_COLS_SPLIT
-    val heroPreview = uiState.focusedHeroPreview?.takeIf { it.cardId == focusedItem?.cardId }
     val heroHeight = if (showAccountHeader) 224.dp else 208.dp
 
     Row(
@@ -326,12 +500,15 @@ private fun TiviMateVodBrowserContent(
                             .background(TiviMateStyle.Divider),
                     )
                 }
+                val activeCategoryFocus = activeCategoryId?.let {
+                    categoryFocusRequesters.getOrPut(it) { FocusRequester() }
+                } ?: FocusRequester.Default
                 LazyColumn(
                     state = categoryListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .then(categoryListFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-                        .focusRestorer(),
+                        .focusRestorer(activeCategoryFocus),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -344,10 +521,26 @@ private fun TiviMateVodBrowserContent(
                             selected = category.id == activeCategoryId,
                             focusRequester = requester,
                             upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
-                            onFocused = { selectedCategoryId = category.id },
+                            onFocused = {
+                                if (returnCardId == null &&
+                                    !suppressFocusSideEffects &&
+                                    (!pendingCategoryFocus || category.id == activeCategoryId)
+                                ) {
+                                    if (selectedCategoryId != category.id) {
+                                        pendingGridFocus = false
+                                    }
+                                    selectedCategoryId = category.id
+                                }
+                            },
                             onEnterGrid = {
+                                val switchingCategory = selectedCategoryId != category.id
                                 selectedCategoryId = category.id
-                                enterGrid()
+                                if (switchingCategory) {
+                                    pendingCategoryFocus = false
+                                    pendingGridFocus = true
+                                } else {
+                                    enterGrid()
+                                }
                             },
                         )
                     }
@@ -369,19 +562,21 @@ private fun TiviMateVodBrowserContent(
                 .fillMaxHeight(),
         ) {
             VodHeroBanner(
-                item = focusedItem,
-                preview = heroPreview,
+                items = items,
+                focusedIndexState = focusedItemIndexState,
+                heroPreviewFlow = heroPreviewFlow,
                 isSeriesSection = uiState.section == XtreamSection.SERIES,
                 categoryName = activeCategory?.name.orEmpty(),
                 showImdbRatings = uiState.showImdbRatings,
                 mdbListShowOnHero = uiState.mdbListShowOnHero,
                 mdbListRatingOrder = uiState.mdbListRatingOrder,
                 sortOrder = uiState.vodSortOrder,
+                showSortChip = showInlineSortChip,
                 sortButtonFocusRequester = sortButtonFocus,
                 sortUpFocusRequester = topUpFocusRequester,
                 onOpenSortPicker = { showSortDialog = true },
-                onSortMoveDown = { enterGrid() },
-                onSortMoveLeft = { exitGridToCategories() },
+                onSortMoveDown = enterGrid,
+                onSortMoveLeft = exitGridToCategories,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(heroHeight),
@@ -390,7 +585,7 @@ private fun TiviMateVodBrowserContent(
             VodCategoryStrip(
                 accountName = accountName,
                 categoryName = activeCategory?.name.orEmpty(),
-                focusedIndex = if (items.isEmpty()) 0 else focusedItemIndex + 1,
+                focusedIndexState = focusedItemIndexState,
                 totalCount = items.size,
                 hasMore = hasMore,
                 inGrid = inGrid,
@@ -411,7 +606,7 @@ private fun TiviMateVodBrowserContent(
                         VodFailedCategoryBox(
                             focusRequester = retryFocus,
                             onRetry = { activeCategoryId?.let(onRetryCategory) },
-                            onLeft = { exitGridToCategories() },
+                            onLeft = exitGridToCategories,
                         )
                     }
                     !loaded -> {
@@ -425,14 +620,30 @@ private fun TiviMateVodBrowserContent(
                         )
                     }
                     else -> {
+                        val activeGridRestoreFocus = when {
+                            returnCardId != null && returnIndex > 0 -> returnCardFocus
+                            focusedCardId != null && items.indexOfFirst { it.cardId == focusedCardId } > 0 -> focusedCardFocus
+                            else -> firstGridItemFocus
+                        }
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
                             state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .focusRequester(gridContainerFocus)
-                                .onFocusChanged { if (it.hasFocus && !inGrid) inGrid = true }
-                                .focusRestorer(firstGridItemFocus),
+                                .then(
+                                    if (inGrid) {
+                                        categoryListFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .onFocusChanged {
+                                    if (it.hasFocus && !inGrid && !pendingCategoryFocus && !suppressFocusSideEffects) {
+                                        inGrid = true
+                                    }
+                                }
+                                .focusRestorer(activeGridRestoreFocus),
                             contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -443,15 +654,29 @@ private fun TiviMateVodBrowserContent(
                                         onLoadMoreCategory(activeCategoryId)
                                     }
                                 }
+                                val rowZeroUpTarget = when {
+                                    index >= columns -> null
+                                    showInlineSortChip -> sortButtonFocus
+                                    externalSortFocusRequester != null && index >= (columns - 2).coerceAtLeast(1) -> externalSortFocusRequester
+                                    else -> topUpFocusRequester
+                                }
                                 TiviMateVodPosterCard(
                                     item = item,
                                     showLabel = uiState.posterLabelsEnabled,
                                     showRating = uiState.showImdbRatings,
-                                    focusRequester = if (index == 0) firstGridItemFocus else null,
-                                    upFocusRequester = if (index < columns) sortButtonFocus else null,
+                                    focusRequester = when {
+                                        index == 0 -> firstGridItemFocus
+                                        item.cardId == returnCardId -> returnCardFocus
+                                        item.cardId == focusedCardId -> focusedCardFocus
+                                        else -> null
+                                    },
+                                    upFocusRequester = rowZeroUpTarget,
                                     isFirstColumn = index % columns == 0,
-                                    onFocused = { focusedItemIndex = index },
-                                    onExitLeft = { exitGridToCategories() },
+                                    onFocused = {
+                                        focusedItemIndexState.intValue = index
+                                        focusedCardId = item.cardId
+                                    },
+                                    onExitLeft = exitGridToCategories,
                                     onClick = { onActivate(item) },
                                 )
                             }
@@ -592,14 +817,16 @@ private fun VodCategoryRow(
  */
 @Composable
 private fun VodHeroBanner(
-    item: XtreamHubItem?,
-    preview: VodHeroPreview?,
+    items: List<XtreamHubItem>,
+    focusedIndexState: IntState,
+    heroPreviewFlow: StateFlow<VodHeroPreview?>,
     isSeriesSection: Boolean,
     categoryName: String,
     showImdbRatings: Boolean,
     mdbListShowOnHero: Boolean,
     mdbListRatingOrder: List<String>,
     sortOrder: VodSortOrder,
+    showSortChip: Boolean,
     sortButtonFocusRequester: FocusRequester,
     sortUpFocusRequester: FocusRequester?,
     onOpenSortPicker: () -> Unit,
@@ -611,6 +838,10 @@ private fun VodHeroBanner(
     val density = LocalDensity.current
     val bgColor = TiviMateStyle.Background
 
+    val item = items.getOrNull(focusedIndexState.intValue) ?: items.firstOrNull()
+    val rawPreview by heroPreviewFlow.collectAsStateWithLifecycle()
+    val preview = rawPreview?.takeIf { it.cardId == item?.cardId }
+
     val isSeries = preview?.isSeries ?: item?.detailType.equals("series", ignoreCase = true) || isSeriesSection
     val displayTitle = preview?.title?.takeIf { it.isNotBlank() } ?: item?.name ?: categoryName
     val logoUrl = preview?.logo
@@ -619,21 +850,36 @@ private fun VodHeroBanner(
     // Hold the last backdrop while a new card is still waiting on its short focus debounce so
     // scrolling across posters never flickers black; clear only when enrichment finishes without art.
     var displayedBackdrop by remember { mutableStateOf<String?>(null) }
+    var lastBackdropCacheKey by remember { mutableStateOf<MemoryCache.Key?>(null) }
     val candidateBackdrop = preview?.backdrop
     if (candidateBackdrop != null) {
         if (displayedBackdrop != candidateBackdrop) displayedBackdrop = candidateBackdrop
     } else if (preview?.enriched == true || item == null) {
-        if (displayedBackdrop != null) displayedBackdrop = null
+        if (displayedBackdrop != null) {
+            displayedBackdrop = null
+            lastBackdropCacheKey = null
+        }
     }
 
     val backdropWidthPx = remember(density) { with(density) { 420.dp.roundToPx() }.coerceAtLeast(1) }
     val backdropHeightPx = remember(density) { with(density) { 236.dp.roundToPx() }.coerceAtLeast(1) }
     val backdropRequest = remember(context, displayedBackdrop, backdropWidthPx, backdropHeightPx) {
-        displayedBackdrop?.let { url ->
+        displayedBackdrop?.let { rawUrl ->
+            val (optimizedUrl, fallbackUrl) = optimizeTmdbBackdropUrl(rawUrl)
+            val cacheKeyStr = "vod_hero_bg_${optimizedUrl}_${backdropWidthPx}x${backdropHeightPx}"
             ImageRequest.Builder(context)
-                .data(url)
+                .data(optimizedUrl)
                 .size(backdropWidthPx, backdropHeightPx)
+                .memoryCacheKey(cacheKeyStr)
+                .apply {
+                    lastBackdropCacheKey?.let { placeholderMemoryCacheKey(it) }
+                    if (fallbackUrl != null) {
+                        memoryCacheKeyExtras(mapOf(CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to fallbackUrl))
+                    }
+                }
+                .crossfade(false)
                 .build()
+                .also { lastBackdropCacheKey = MemoryCache.Key(cacheKeyStr) }
         }
     }
 
@@ -643,7 +889,8 @@ private fun VodHeroBanner(
         logoUrl?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
-                .crossfade(true)
+                .memoryCacheKey("vod_hero_logo_${url}_${logoMaxWidthPx}x${logoHeightPx}")
+                .crossfade(false)
                 .size(logoMaxWidthPx, logoHeightPx)
                 .build()
         }
@@ -719,27 +966,21 @@ private fun VodHeroBanner(
 
         // Seamless Home-style top-right backdrop sized to a natural 16:9 footprint so the full
         // scene stays recognizable while fading smoothly into the background on the left & bottom.
+        // Uses a single AsyncImage + placeholderMemoryCacheKey (no double-composable Crossfade).
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .width(backdropWidth)
                 .fillMaxHeight(),
         ) {
-            Crossfade(
-                targetState = backdropRequest,
-                animationSpec = tween(durationMillis = 220),
-                label = "vodHeroBackdropCrossfade",
-                modifier = Modifier.fillMaxSize(),
-            ) { req ->
-                if (req != null) {
-                    AsyncImage(
-                        model = req,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+            if (backdropRequest != null) {
+                AsyncImage(
+                    model = backdropRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
             // Home-screen gradient layer: soft left feather + bottom melt into bgColor.
             Box(
@@ -955,18 +1196,21 @@ private fun VodHeroBanner(
             }
         }
 
-        // Top-right Sort selector chip overlaid cleanly on top of the hero backdrop.
-        VodSortChip(
-            sortOrder = sortOrder,
-            focusRequester = sortButtonFocusRequester,
-            upFocusRequester = sortUpFocusRequester,
-            onMoveDown = onSortMoveDown,
-            onMoveLeft = onSortMoveLeft,
-            onClick = onOpenSortPicker,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 10.dp, end = horizontalPadding),
-        )
+        // Top-right Sort selector chip overlaid on the hero only in split-sidebar mode
+        // (unified IPTV header hosts the sort chip next to the playlist picker instead).
+        if (showSortChip) {
+            VodSortChip(
+                sortOrder = sortOrder,
+                focusRequester = sortButtonFocusRequester,
+                upFocusRequester = sortUpFocusRequester,
+                onMoveDown = onSortMoveDown,
+                onMoveLeft = onSortMoveLeft,
+                onClick = onOpenSortPicker,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 10.dp, end = horizontalPadding),
+            )
+        }
     }
 }
 
@@ -1043,7 +1287,7 @@ private fun VodSortChip(
 }
 
 @Composable
-private fun VodSortDialog(
+internal fun VodSortDialog(
     currentOrder: VodSortOrder,
     onSelect: (VodSortOrder) -> Unit,
     onDismiss: () -> Unit,
@@ -1081,7 +1325,7 @@ private fun VodSortDialog(
 }
 
 @Composable
-private fun vodSortLabel(order: VodSortOrder): String = when (order) {
+internal fun vodSortLabel(order: VodSortOrder): String = when (order) {
     VodSortOrder.RECENTLY_ADDED, VodSortOrder.PLAYLIST_ORDER -> stringResource(R.string.iptv_vod_sort_recent)
     VodSortOrder.RATING -> stringResource(R.string.iptv_vod_sort_rating)
     VodSortOrder.RELEASE_YEAR -> stringResource(R.string.iptv_vod_sort_year)
@@ -1091,12 +1335,13 @@ private fun vodSortLabel(order: VodSortOrder): String = when (order) {
 private fun VodCategoryStrip(
     accountName: String,
     categoryName: String,
-    focusedIndex: Int,
+    focusedIndexState: IntState,
     totalCount: Int,
     hasMore: Boolean,
     inGrid: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val focusedIndex = if (totalCount == 0) 0 else (focusedIndexState.intValue + 1).coerceIn(1, totalCount)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -1238,18 +1483,24 @@ private fun TiviMateVodPosterCard(
     var focused by remember { mutableStateOf(false) }
     val latestOnFocused by rememberUpdatedState(onFocused)
     val latestOnExitLeft by rememberUpdatedState(onExitLeft)
-    LaunchedEffect(focused) { if (focused) latestOnFocused() }
+    val latestIsFirstColumn by rememberUpdatedState(isFirstColumn)
 
     val context = LocalContext.current
     val density = LocalDensity.current
     val widthPx = remember(density) { with(density) { 126.dp.roundToPx() }.coerceAtLeast(1) }
     val heightPx = remember(density) { with(density) { 189.dp.roundToPx() }.coerceAtLeast(1) }
     val posterRequest = remember(item.poster, widthPx, heightPx) {
-        item.poster?.takeIf { it.isNotBlank() }?.let { url ->
+        item.poster?.takeIf { it.isNotBlank() }?.let { rawUrl ->
+            val (optimizedUrl, fallbackUrl) = optimizeTmdbPosterUrl(rawUrl)
             ImageRequest.Builder(context)
-                .data(url)
+                .data(optimizedUrl)
                 .size(widthPx, heightPx)
-                .memoryCacheKey("${url}_${widthPx}x${heightPx}")
+                .memoryCacheKey("${optimizedUrl}_${widthPx}x${heightPx}")
+                .apply {
+                    if (fallbackUrl != null) {
+                        memoryCacheKeyExtras(mapOf(CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to fallbackUrl))
+                    }
+                }
                 .crossfade(false)
                 .build()
         }
@@ -1264,9 +1515,13 @@ private fun TiviMateVodPosterCard(
                     Modifier.focusProperties { up = req }
                 } ?: Modifier,
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused
+                if (nowFocused && !focused) latestOnFocused()
+                focused = nowFocused
+            }
             .onPreviewKeyEvent { event ->
-                if (isFirstColumn && event.key == Key.DirectionLeft) {
+                if (latestIsFirstColumn && event.key == Key.DirectionLeft) {
                     if (event.type == KeyEventType.KeyDown) latestOnExitLeft()
                     true
                 } else {
@@ -1288,12 +1543,61 @@ private fun TiviMateVodPosterCard(
                 ),
         ) {
             if (posterRequest != null) {
-                AsyncImage(
+                // Use rememberAsyncImagePainter + Image instead of AsyncImage inside LazyVerticalGrid:
+                // Coil 3.3's ContentPainterNode.onReset() nulls painter._input on lazy-slot deactivation,
+                // which can leave fast-scrolled cards permanently blank when full-grid recompositions do
+                // not re-run ContentPainterElement.update (coil-kt/coil#3379). RememberObserver keeps
+                // _input intact across deactivation/reactivation and restarts immediately on attach.
+                var retryPending by remember(posterRequest) { mutableStateOf(false) }
+                var permanentlyFailed by remember(posterRequest) { mutableStateOf(false) }
+                var retryCount by remember(posterRequest) { mutableIntStateOf(0) }
+                val painter = rememberAsyncImagePainter(
                     model = posterRequest,
-                    contentDescription = item.name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = {
+                        retryPending = false
+                        permanentlyFailed = false
+                    },
+                    onError = { error ->
+                        val httpCode = (error.result.throwable as? HttpException)?.response?.code
+                        if (httpCode == 404 || httpCode == 410 || retryCount >= 2) {
+                            retryPending = false
+                            permanentlyFailed = true
+                        } else {
+                            retryPending = true
+                        }
+                    },
                 )
+                LaunchedEffect(posterRequest, retryPending, retryCount) {
+                    if (!retryPending || retryCount >= 2) return@LaunchedEffect
+                    delay(450L * (retryCount + 1))
+                    retryCount++
+                    retryPending = false
+                    painter.restart()
+                }
+                if (permanentlyFailed) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TiviMateStyle.TextSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Image(
+                        painter = painter,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             } else {
                 Box(
                     modifier = Modifier
@@ -1464,5 +1768,34 @@ private fun VodGridSkeleton(columns: Int) {
 private val VOD_CATEGORY_COL_WIDTH = 228.dp
 private const val VOD_GRID_COLS_SPLIT = 5
 private const val VOD_GRID_COLS_FULL = 7
-private const val VOD_PREFETCH_LOOKAHEAD = 2
+private const val VOD_PREFETCH_LOOKAHEAD = 1
 private const val VOD_LOAD_MORE_THRESHOLD = 14
+
+private val TMDB_POSTER_OVERSIZED_REGEX = Regex(
+    "^https?://image\\.tmdb\\.org/t/p/(?:original|w1280|w780|w600_and_h900_bestv2|w500)(/.+)$",
+    RegexOption.IGNORE_CASE,
+)
+
+private val TMDB_BACKDROP_OVERSIZED_REGEX = Regex(
+    "^https?://image\\.tmdb\\.org/t/p/(?:original|w1280)(/.+)$",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Downscales oversized TMDB poster URLs (commonly `w600_and_h900_bestv2` or `original` from
+ * Xtream panels) to `w342` (342x513 — crisp for 126x189dp cards, 3-15x fewer bytes and much
+ * faster BitmapFactory decode on low-RAM TV sticks) while forcing HTTPS (avoiding 301 hops).
+ * Returns `(optimizedUrl, originalFallbackUrl)` so [CustomPosterFallbackInterceptor] retries
+ * the exact original URL if the resized asset ever fails.
+ */
+private fun optimizeTmdbPosterUrl(url: String): Pair<String, String?> {
+    val match = TMDB_POSTER_OVERSIZED_REGEX.matchEntire(url) ?: return url to null
+    val optimized = "https://image.tmdb.org/t/p/w342${match.groupValues[1]}"
+    return if (optimized == url) url to null else optimized to url
+}
+
+private fun optimizeTmdbBackdropUrl(url: String): Pair<String, String?> {
+    val match = TMDB_BACKDROP_OVERSIZED_REGEX.matchEntire(url) ?: return url to null
+    val optimized = "https://image.tmdb.org/t/p/w780${match.groupValues[1]}"
+    return if (optimized == url) url to null else optimized to url
+}

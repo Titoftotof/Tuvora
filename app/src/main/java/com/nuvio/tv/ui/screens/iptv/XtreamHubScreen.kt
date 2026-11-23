@@ -31,18 +31,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -53,6 +58,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -114,15 +120,35 @@ fun XtreamHubScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showAccountPicker by remember { mutableStateOf(false) }
+    var showHeaderSortDialog by remember { mutableStateOf(false) }
+    var pendingHeaderSortFocus by remember { mutableStateOf(false) }
+    var pendingHeaderAccountFocus by remember { mutableStateOf(false) }
     // Debounce focus-driven section switches in tabbed hub mode so passing over a tab toward the
     // provider picker does not trigger an unintended category reload.
-    var pendingFocusSection by remember { mutableStateOf<XtreamSection?>(null) }
-    LaunchedEffect(pendingFocusSection, fixedSection) {
-        val target = pendingFocusSection ?: return@LaunchedEffect
-        if (fixedSection != null) return@LaunchedEffect
-        kotlinx.coroutines.delay(220L)
-        if (uiState.section != target) viewModel.selectSection(target)
+    var returnVodCardId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Plain remember (not rememberSaveable): prevents the VOD return effect from firing and
+    // clearing returnVodCardId while still RESUMED on the frame we click OK to open Detail.
+    // Resets automatically when disposed during navigation, or on ON_PAUSE for non-disposing transitions.
+    var returnVodAwaitingDeparture by remember { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                returnVodAwaitingDeparture = false
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
+    LaunchedEffect(returnVodAwaitingDeparture) {
+        if (!returnVodAwaitingDeparture) return@LaunchedEffect
+        kotlinx.coroutines.delay(1_500L)
+        if (returnVodAwaitingDeparture) {
+            returnVodAwaitingDeparture = false
+            returnVodCardId = null
+        }
+    }
+    var focusedTabSection by remember { mutableStateOf<XtreamSection?>(null) }
     // B10: the Live guide's preview player expanded to fullscreen — hide the header row so the
     // video really covers the whole screen. Focus is locked inside the guide while true.
     var liveFullscreen by rememberSaveable { mutableStateOf(false) }
@@ -140,9 +166,43 @@ fun XtreamHubScreen(
     }
     var openCategoryId by remember(uiState.selectedAccountId, uiState.section) { mutableStateOf<String?>(null) }
     val firstFocus = remember { FocusRequester() }
+    val headerSortFocus = remember { FocusRequester() }
     val sectionContentFocus = remember { FocusRequester() }
     val isSidebarExpanded = com.nuvio.tv.LocalSidebarExpanded.current
     val onOpenSidebar = com.nuvio.tv.LocalOpenSidebar.current
+    var focusWasInHeader by remember { mutableStateOf(false) }
+    var wasSidebarExpanded by remember { mutableStateOf(isSidebarExpanded) }
+    var restoringFromSidebar by remember { mutableStateOf(false) }
+    var sidebarRestoreToken by remember { mutableIntStateOf(0) }
+    // Computed synchronously during composition so on the exact frame the sidebar collapses
+    // (before LaunchedEffect runs), stray focus landing on the first chip ("Live TV") cannot
+    // trigger a section switch or overwrite the active category.
+    val sidebarClosing = wasSidebarExpanded && !isSidebarExpanded
+    val suppressFocusSideEffects = isSidebarExpanded || sidebarClosing || restoringFromSidebar
+
+    LaunchedEffect(focusedTabSection, fixedSection, returnVodCardId, suppressFocusSideEffects) {
+        val target = focusedTabSection ?: return@LaunchedEffect
+        if (fixedSection != null || returnVodCardId != null || suppressFocusSideEffects) return@LaunchedEffect
+        if (uiState.section == target) return@LaunchedEffect
+        kotlinx.coroutines.delay(220L)
+        if (focusedTabSection == target && !suppressFocusSideEffects && returnVodCardId == null && uiState.section != target) {
+            viewModel.selectSection(target)
+        }
+    }
+
+    LaunchedEffect(pendingHeaderSortFocus, showHeaderSortDialog) {
+        if (!pendingHeaderSortFocus || showHeaderSortDialog) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { headerSortFocus.requestFocus() }
+        pendingHeaderSortFocus = false
+    }
+
+    LaunchedEffect(pendingHeaderAccountFocus, showAccountPicker) {
+        if (!pendingHeaderAccountFocus || showAccountPicker) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+        pendingHeaderAccountFocus = false
+    }
 
     // Root IPTV BackHandler: sits inside the NavHost destination so it takes priority over
     // NavHost's internal PredictiveBackHandler, while still yielding to inner screen handlers
@@ -152,6 +212,7 @@ fun XtreamHubScreen(
         enabled = !liveFullscreen &&
             openCategoryId == null &&
             !showAccountPicker &&
+            !showHeaderSortDialog &&
             !isSidebarExpanded &&
             onOpenSidebar != null
     ) {
@@ -187,8 +248,8 @@ fun XtreamHubScreen(
     val headerRestoreTarget = if (fixedSection == null && activeSectionEnabled) selectedTabRequester else firstFocus
 
     // Movies/Series tile -> native detail. (Live is handled by the TiViMate guide below.)
-    val onActivate: (XtreamHubItem) -> Unit = { hit ->
-        hit.contentId?.let { onOpenDetail(it, hit.detailType) }
+    val onActivate: (XtreamHubItem) -> Unit = remember(onOpenDetail) {
+        { hit: XtreamHubItem -> hit.contentId?.let { onOpenDetail(it, hit.detailType) } }
     }
 
     // Empty state -> prompt to add a provider in Settings. The initial wait for the accounts store is
@@ -246,6 +307,38 @@ fun XtreamHubScreen(
     val canMoveDownToCategories = uiState.section == XtreamSection.LIVE || uiState.categories.isNotEmpty()
     val tabDownFocus = if (canMoveDownToCategories) sectionContentFocus else null
 
+    // When the left app sidebar closes (via RIGHT or OK on the same route), return focus to
+    // wherever the user was before opening it (active category/poster/channel, or active tab)
+    // instead of letting Compose drop focus onto the first top tab ("Live TV").
+    LaunchedEffect(isSidebarExpanded, showTopHeader) {
+        if (isSidebarExpanded) {
+            focusedTabSection = null
+            wasSidebarExpanded = true
+            restoringFromSidebar = false
+        } else if (wasSidebarExpanded) {
+            wasSidebarExpanded = false
+            focusedTabSection = null
+            restoringFromSidebar = true
+            if (showTopHeader && focusWasInHeader) {
+                repeat(3) {
+                    withFrameNanos { }
+                    if (runCatching { headerRestoreTarget.requestFocus() }.isSuccess) {
+                        restoringFromSidebar = false
+                        return@LaunchedEffect
+                    }
+                }
+                restoringFromSidebar = false
+            } else {
+                sidebarRestoreToken++
+            }
+        }
+    }
+    LaunchedEffect(restoringFromSidebar, sidebarRestoreToken) {
+        if (!restoringFromSidebar) return@LaunchedEffect
+        kotlinx.coroutines.delay(450L)
+        restoringFromSidebar = false
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -256,26 +349,55 @@ fun XtreamHubScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = HubRowStartPadding, end = HubRowStartPadding, bottom = NuvioTheme.spacing.sm)
+                .onFocusChanged {
+                    if (it.hasFocus && !suppressFocusSideEffects && returnVodCardId == null) {
+                        focusWasInHeader = true
+                    }
+                }
                 .focusRestorer(headerRestoreTarget),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             if (showLive) HubChip(stringResource(R.string.iptv_hub_tab_live), uiState.section == XtreamSection.LIVE, focusRequester = liveTab,
                 downFocusRequester = tabDownFocus,
-                onFocusSelect = { pendingFocusSection = XtreamSection.LIVE }) {
-                pendingFocusSection = null
+                onFocusChanged = { isFocused ->
+                    if (isFocused) {
+                        if (returnVodCardId == null && !suppressFocusSideEffects) {
+                            focusedTabSection = XtreamSection.LIVE
+                        }
+                    } else if (focusedTabSection == XtreamSection.LIVE) {
+                        focusedTabSection = null
+                    }
+                }) {
+                focusedTabSection = null
                 viewModel.selectSection(XtreamSection.LIVE)
             }
             if (showMovies) HubChip(stringResource(R.string.type_movies), uiState.section == XtreamSection.MOVIES, focusRequester = moviesTab,
                 downFocusRequester = tabDownFocus,
-                onFocusSelect = { pendingFocusSection = XtreamSection.MOVIES }) {
-                pendingFocusSection = null
+                onFocusChanged = { isFocused ->
+                    if (isFocused) {
+                        if (returnVodCardId == null && !suppressFocusSideEffects) {
+                            focusedTabSection = XtreamSection.MOVIES
+                        }
+                    } else if (focusedTabSection == XtreamSection.MOVIES) {
+                        focusedTabSection = null
+                    }
+                }) {
+                focusedTabSection = null
                 viewModel.selectSection(XtreamSection.MOVIES)
             }
             if (showSeries) HubChip(stringResource(R.string.type_series), uiState.section == XtreamSection.SERIES, focusRequester = seriesTab,
                 downFocusRequester = tabDownFocus,
-                onFocusSelect = { pendingFocusSection = XtreamSection.SERIES }) {
-                pendingFocusSection = null
+                onFocusChanged = { isFocused ->
+                    if (isFocused) {
+                        if (returnVodCardId == null && !suppressFocusSideEffects) {
+                            focusedTabSection = XtreamSection.SERIES
+                        }
+                    } else if (focusedTabSection == XtreamSection.SERIES) {
+                        focusedTabSection = null
+                    }
+                }) {
+                focusedTabSection = null
                 viewModel.selectSection(XtreamSection.SERIES)
             }
             Spacer(Modifier.weight(1f))
@@ -287,54 +409,122 @@ fun XtreamHubScreen(
                 showDropdownIcon = true,
                 onClick = { showAccountPicker = true }
             )
+            if (activeSectionEnabled && (uiState.section == XtreamSection.MOVIES || uiState.section == XtreamSection.SERIES)) {
+                HubChip(
+                    label = vodSortLabel(uiState.vodSortOrder),
+                    selected = false,
+                    focusRequester = headerSortFocus,
+                    downFocusRequester = tabDownFocus,
+                    leadingIcon = Icons.Default.SwapVert,
+                    showDropdownIcon = true,
+                    onClick = { showHeaderSortDialog = true }
+                )
+            }
         }
 
         // Live TV = TiviMate-style EPG guide; Movies/Series = TiviMate-style category + poster grid.
-        val liveAccount = uiState.selectedAccount
-        if (!activeSectionEnabled) {
-            EmptyScreenState(
-                title = stringResource(R.string.iptv_hub_types_hidden_title),
-                subtitle = stringResource(R.string.iptv_hub_types_hidden_subtitle),
-                height = 320.dp
-            )
-        } else if (uiState.section == XtreamSection.LIVE && liveAccount != null) {
-            LiveGuide(
-                account = liveAccount,
-                fullscreen = liveFullscreen,
-                onFullscreenChange = { liveFullscreen = it },
-                selectedTabRequester = if (showTopHeader) selectedTabRequester else null,
-                onPlayCatchUp = onPlayCatchUp,
-                onSwitchAccount = viewModel::selectAccount,
-                accountName = accountDisplayName,
-                showAccountHeader = !showTopHeader,
-                onOpenAccountPicker = { showAccountPicker = true },
-                autoFocusCategories = !showTopHeader,
-                externalCategoryFocus = if (showTopHeader) sectionContentFocus else null,
-            )
-        } else {
-            TiviMateVodBrowser(
-                uiState = uiState,
-                accountName = accountDisplayName,
-                showAccountHeader = !showTopHeader,
-                onOpenAccountPicker = { showAccountPicker = true },
-                onSelectSortOrder = viewModel::setVodSortOrder,
-                onActivate = onActivate,
-                onFocusVodItem = viewModel::onFocusedVodItem,
-                onRetry = viewModel::retry,
-                onLoadCategory = viewModel::loadCategory,
-                onRetryCategory = viewModel::retryCategory,
-                onPrefetchCategory = viewModel::prefetchCategory,
-                onLoadMoreCategory = viewModel::loadMoreCategory,
-                topUpFocusRequester = if (showTopHeader) selectedTabRequester else null,
-                autoFocusCategories = !showTopHeader,
-                categoryListFocusRequester = if (showTopHeader) sectionContentFocus else null,
-            )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onFocusChanged {
+                    if (it.hasFocus && !suppressFocusSideEffects) {
+                        focusWasInHeader = false
+                        focusedTabSection = null
+                    }
+                }
+        ) {
+            val liveAccount = uiState.selectedAccount
+            if (!activeSectionEnabled) {
+                EmptyScreenState(
+                    title = stringResource(R.string.iptv_hub_types_hidden_title),
+                    subtitle = stringResource(R.string.iptv_hub_types_hidden_subtitle),
+                    height = 320.dp
+                )
+            } else if (uiState.section == XtreamSection.LIVE && liveAccount != null) {
+                LiveGuide(
+                    account = liveAccount,
+                    fullscreen = liveFullscreen,
+                    onFullscreenChange = { liveFullscreen = it },
+                    selectedTabRequester = if (showTopHeader) selectedTabRequester else null,
+                    onPlayCatchUp = onPlayCatchUp,
+                    onSwitchAccount = viewModel::selectAccount,
+                    accountName = accountDisplayName,
+                    showAccountHeader = !showTopHeader,
+                    onOpenAccountPicker = { showAccountPicker = true },
+                    autoFocusCategories = !showTopHeader,
+                    externalCategoryFocus = if (showTopHeader) sectionContentFocus else null,
+                    suppressFocusSideEffects = suppressFocusSideEffects,
+                    sidebarRestoreToken = sidebarRestoreToken,
+                    onSidebarRestoreHandled = { restoringFromSidebar = false },
+                )
+            } else {
+                TiviMateVodBrowser(
+                    uiState = uiState,
+                    heroPreviewFlow = viewModel.focusedHeroPreview,
+                    accountName = accountDisplayName,
+                    showAccountHeader = !showTopHeader,
+                    onOpenAccountPicker = { showAccountPicker = true },
+                    onSelectSortOrder = viewModel::setVodSortOrder,
+                    onActivate = { item ->
+                        if (item.contentId != null) {
+                            focusedTabSection = null
+                            returnVodCardId = item.cardId
+                            returnVodAwaitingDeparture = true
+                            onActivate(item)
+                        }
+                    },
+                    onFocusVodItem = viewModel::onFocusedVodItem,
+                    onRetry = viewModel::retry,
+                    onLoadCategory = viewModel::loadCategory,
+                    onRetryCategory = viewModel::retryCategory,
+                    onPrefetchCategory = viewModel::prefetchCategory,
+                    onLoadMoreCategory = viewModel::loadMoreCategory,
+                    returnCardId = returnVodCardId,
+                    restoreReturnCard = returnVodCardId != null && !returnVodAwaitingDeparture,
+                    onReturnFocusHandled = {
+                        returnVodAwaitingDeparture = false
+                        returnVodCardId = null
+                    },
+                    topUpFocusRequester = if (showTopHeader) selectedTabRequester else null,
+                    autoFocusCategories = !showTopHeader,
+                    categoryListFocusRequester = if (showTopHeader) sectionContentFocus else null,
+                    showInlineSortChip = !showTopHeader,
+                    externalSortFocusRequester = if (showTopHeader) headerSortFocus else null,
+                    suppressFocusSideEffects = suppressFocusSideEffects,
+                    sidebarRestoreToken = sidebarRestoreToken,
+                    onSidebarRestoreHandled = { restoringFromSidebar = false },
+                )
+            }
         }
+    }
+
+    if (showHeaderSortDialog) {
+        VodSortDialog(
+            currentOrder = uiState.vodSortOrder,
+            onSelect = { selected ->
+                viewModel.setVodSortOrder(selected)
+                showHeaderSortDialog = false
+                pendingHeaderSortFocus = true
+            },
+            onDismiss = {
+                showHeaderSortDialog = false
+                pendingHeaderSortFocus = true
+            },
+        )
     }
 
     if (showAccountPicker) {
         NuvioDialog(
-            onDismiss = { showAccountPicker = false },
+            onDismiss = {
+                showAccountPicker = false
+                if (showTopHeader) {
+                    pendingHeaderAccountFocus = true
+                } else {
+                    restoringFromSidebar = true
+                    sidebarRestoreToken++
+                }
+            },
             title = stringResource(R.string.iptv_hub_choose_provider),
             scrollable = true, // many providers must all be reachable — don't clip past the dialog height
         ) {
@@ -946,13 +1136,13 @@ private fun HubChip(
     selected: Boolean,
     focusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
-    onFocusSelect: (() -> Unit)? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+    leadingIcon: ImageVector? = null,
     showDropdownIcon: Boolean = false,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val latestOnFocusSelect by rememberUpdatedState(onFocusSelect)
-    LaunchedEffect(focused) { if (focused) latestOnFocusSelect?.invoke() }
+    val latestOnFocusChanged by rememberUpdatedState(onFocusChanged)
     // The sidebar's nav-item radius, not a full pill: the hub is app navigation, so it should
     // look like the app's navigation.
     val chipShape = NuvioTheme.shapes.button
@@ -972,7 +1162,13 @@ private fun HubChip(
         modifier = Modifier
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .then(downFocusRequester?.let { req -> Modifier.focusProperties { down = req } } ?: Modifier)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused
+                if (nowFocused != focused) {
+                    focused = nowFocused
+                    latestOnFocusChanged?.invoke(nowFocused)
+                }
+            },
         shape = CardDefaults.shape(shape = chipShape),
         colors = CardDefaults.colors(
             containerColor = containerColor,
@@ -989,6 +1185,14 @@ private fun HubChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
         ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,

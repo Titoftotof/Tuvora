@@ -1539,6 +1539,32 @@ open class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun Modifier.handleSidebarBack(
+    enabled: Boolean,
+    onExitApp: () -> Unit
+): Modifier {
+    var backDownTime by remember(enabled) { mutableStateOf<Long?>(null) }
+    return onPreviewKeyEvent { keyEvent ->
+        if (!enabled || keyEvent.key != Key.Back) return@onPreviewKeyEvent false
+
+        val event = keyEvent.nativeKeyEvent
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) backDownTime = event.downTime
+                true
+            }
+            KeyEvent.ACTION_UP -> {
+                val startedInSidebar = backDownTime == event.downTime
+                backDownTime = null
+                if (startedInSidebar && !event.isCanceled) onExitApp()
+                true
+            }
+            else -> false
+        }
+    }
+}
+
+@Composable
 private fun SidebarFocusRecoveryEffect(
     drawerItems: List<DrawerItem>,
     selectedDrawerRoute: String?,
@@ -1684,6 +1710,10 @@ private fun LegacySidebarScaffold(
                             .clip(RectangleShape)
                             .background(TiviSidebarSurface)
                             .selectableGroup()
+                            .handleSidebarBack(
+                                enabled = isExpanded && currentRoute in rootRoutes,
+                                onExitApp = onExitApp
+                            )
                             .onPreviewKeyEvent { keyEvent ->
                                 if (keyEvent.type == KeyEventType.KeyDown) {
                                     legacyDrawerInteractionVersion++
@@ -2423,6 +2453,10 @@ private fun ModernSidebarScaffold(
                         transformOrigin = TransformOrigin(0f, 0f)
                     }
                     .selectableGroup()
+                    .handleSidebarBack(
+                        enabled = isSidebarExpanded && !sidebarCollapsePending && currentRoute in rootRoutes,
+                        onExitApp = onExitApp
+                    )
                     .onPreviewKeyEvent { keyEvent ->
                         if (!isSidebarExpanded || keyEvent.type != KeyEventType.KeyDown) {
                             return@onPreviewKeyEvent false

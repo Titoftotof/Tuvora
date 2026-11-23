@@ -323,6 +323,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
         }
 
         val imageLoaderRef: () -> ImageLoader = { SingletonImageLoader.get(this) }
+        val tier = com.nuvio.tv.core.memory.AndroidMemoryTierProbe.tier(this)
 
         return ImageLoader.Builder(this)
             .components {
@@ -353,7 +354,6 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
                 // tier (LOW 32 / MID 64 / HIGH 96 MiB) and register it in the budget
                 // registry so the trim hooks can drop it; posters are RGB565+inexact
                 // so even the LOW cap fits several screens' worth.
-                val tier = com.nuvio.tv.core.memory.AndroidMemoryTierProbe.tier(this)
                 val cap = com.nuvio.tv.core.memory.MemoryTierPolicy.imageMemoryCacheBytes(tier)
                 val cache = MemoryCache.Builder().maxSizeBytes(cap).build()
                 com.nuvio.tv.core.memory.AppMemory.registry
@@ -370,7 +370,9 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
             .precision(coil3.size.Precision.INEXACT)
             .allowHardware(true)
             .allowRgb565(true)
-            .bitmapFactoryMaxParallelism(2)
+            .bitmapFactoryMaxParallelism(
+                if (tier == com.nuvio.tv.core.memory.MemoryTier.LOW) 3 else 4
+            )
             .build()
     }
 }

@@ -135,8 +135,6 @@ data class XtreamHubUiState(
     val posterLabelsEnabled: Boolean = true,
     /** Mirrors the Home "overall ratings" toggle so the hub hides poster scores with it. */
     val showImdbRatings: Boolean = true,
-    /** Hero banner preview for the currently focused VOD movie or series. */
-    val focusedHeroPreview: VodHeroPreview? = null,
     /** Active sort order for Movies & Series grids (default: newest added in playlist). */
     val vodSortOrder: VodSortOrder = VodSortOrder.RECENTLY_ADDED,
     /** Mirrors Home's MDBList hero toggle & provider ordering. */
@@ -163,8 +161,11 @@ private const val MAX_LOADED_CATEGORIES = 40
 /** Past this many claimed fetches, best-effort prefetches are DROPPED rather than queued. */
 private const val MAX_OUTSTANDING_CATEGORY_LOADS = 6
 
-/** Focus debounce before fetching rich hero metadata for a VOD movie/series. */
-private const val HERO_ENRICH_DEBOUNCE_MS = 220L
+/** Focus debounce before fetching rich hero metadata when browsing inside the poster grid. */
+private const val HERO_ENRICH_DEBOUNCE_MS = 380L
+
+/** Longer debounce while moving across the left category column so visible posters download first. */
+private const val HERO_ENRICH_CATEGORY_BROWSE_DEBOUNCE_MS = 650L
 
 /** Bounded in-memory LRU cache of enriched VOD hero previews for instant back-and-forth scrolling. */
 private const val MAX_CACHED_HERO_PREVIEWS = 80
@@ -211,6 +212,13 @@ class XtreamHubViewModel @Inject constructor(
         )
     )
     val uiState: StateFlow<XtreamHubUiState> = _uiState.asStateFlow()
+
+    /**
+     * Separate from [uiState] so hero enrichment updates (baseline -> TMDB -> MDBList) recompose
+     * ONLY [VodHeroBanner] instead of the whole screen, category sidebar, and poster grid.
+     */
+    private val _focusedHeroPreview = MutableStateFlow<VodHeroPreview?>(null)
+    val focusedHeroPreview: StateFlow<VodHeroPreview?> = _focusedHeroPreview.asStateFlow()
 
     /** Recently-watched channels, newest first — the hub's "Recent Channels" row. */
     val recents: StateFlow<List<XtreamHubItem>> = liveStore.recents
@@ -480,9 +488,10 @@ class XtreamHubViewModel @Inject constructor(
      * Updates the VOD hero preview for the focused movie/series card.
      * - Returns immediately from the LRU cache if already enriched.
      * - Otherwise publishes an instant baseline (title + provider rating) and enriches
-     *   asynchronously after [HERO_ENRICH_DEBOUNCE_MS] so rapid D-pad scrolling stays 60fps.
+     *   asynchronously after a focus debounce so rapid D-pad scrolling stays 60fps and
+     *   visible category posters download without panel/TMDB/decode contention.
      */
-    fun onFocusedVodItem(item: XtreamHubItem?) {
+    fun onFocusedVodItem(item: XtreamHubItem?, inGrid: Boolean = true) {
         if (item == null || item.isLive) {
             clearFocusedHero()
             return
@@ -496,8 +505,8 @@ class XtreamHubViewModel @Inject constructor(
             if (!needsMdbList) {
                 focusedHeroJob?.cancel()
                 focusedHeroCardId = cardId
-                if (_uiState.value.focusedHeroPreview != cached) {
-                    _uiState.update { it.copy(focusedHeroPreview = cached) }
+                if (_focusedHeroPreview.value != cached) {
+                    _focusedHeroPreview.value = cached
                 }
                 return
             }
@@ -513,10 +522,11 @@ class XtreamHubViewModel @Inject constructor(
             imdbRating = item.imdbRating,
             enriched = false,
         )
-        _uiState.update { it.copy(focusedHeroPreview = baseline) }
+        _focusedHeroPreview.value = baseline
 
+        val debounceMs = if (inGrid) HERO_ENRICH_DEBOUNCE_MS else HERO_ENRICH_CATEGORY_BROWSE_DEBOUNCE_MS
         focusedHeroJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(HERO_ENRICH_DEBOUNCE_MS)
+            delay(debounceMs)
             if (focusedHeroCardId != cardId) return@launch
 
             val result = runCatching {
@@ -548,7 +558,7 @@ class XtreamHubViewModel @Inject constructor(
             )
             synchronized(heroPreviewCache) { heroPreviewCache[cardId] = preview }
             if (focusedHeroCardId == cardId) {
-                _uiState.update { it.copy(focusedHeroPreview = preview) }
+                _focusedHeroPreview.value = preview
             }
 
             val mdbSettings = currentMdbListSettings
@@ -562,7 +572,7 @@ class XtreamHubViewModel @Inject constructor(
                         imdbRating = ratingsResult.ratings.imdb?.toFloat() ?: preview.imdbRating,
                     )
                     synchronized(heroPreviewCache) { heroPreviewCache[cardId] = preview }
-                    _uiState.update { it.copy(focusedHeroPreview = preview) }
+                    _focusedHeroPreview.value = preview
                 }
             }
         }
@@ -577,8 +587,8 @@ class XtreamHubViewModel @Inject constructor(
         focusedHeroJob?.cancel()
         focusedHeroJob = null
         focusedHeroCardId = null
-        if (_uiState.value.focusedHeroPreview != null) {
-            _uiState.update { it.copy(focusedHeroPreview = null) }
+        if (_focusedHeroPreview.value != null) {
+            _focusedHeroPreview.value = null
         }
     }
 
@@ -1131,37 +1141,81 @@ class XtreamHubViewModel @Inject constructor(
                 )
                 XtreamHubItem(id, ch.name, ch.logo, isLive = true, contentId = id, streamUrl = ch.streamUrl)
             }
-            XtreamSection.MOVIES -> client.vodMovies(acc, categoryId).getOrThrow().map { m ->
-                val id = XtreamItemRegistry.vodId(acc.id, m.streamId)
-                val rating = m.rating?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
-                registry.register(
-                    XtreamResolvedItem(
-                        id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,
-                        imdbRating = rating, streamUrl = m.streamUrl,
-                        accountId = acc.id, streamId = m.streamId
+            XtreamSection.MOVIES -> {
+                fun parseRating(raw: String?): Float? =
+                    raw?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
+                val raw = client.vodMovies(acc, categoryId).getOrThrow()
+                val ordered = when (sortOrder) {
+                    VodSortOrder.PLAYLIST_ORDER -> raw
+                    VodSortOrder.RECENTLY_ADDED -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamMovie> { if ((it.addedAt ?: 0L) > 0L) 0 else 1 }
+                            .thenByDescending { it.addedAt ?: 0L }
                     )
-                )
-                XtreamHubItem(
-                    id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
-                    imdbRating = rating, year = m.year, addedAt = m.addedAt,
-                )
-            }.let { sortVodItems(it, sortOrder) }.bounded()
-            XtreamSection.SERIES -> client.series(acc, categoryId).getOrThrow().map { s ->
-                val id = XtreamItemRegistry.seriesId(acc.id, s.seriesId)
-                val rating = s.rating?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
-                registry.register(
-                    XtreamResolvedItem(
-                        id = id, type = ContentType.SERIES, name = s.name, poster = s.poster,
-                        description = s.plot, imdbRating = rating,
-                        streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
-                        accountId = acc.id, streamId = s.seriesId
+                    VodSortOrder.RATING -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamMovie> { if ((parseRating(it.rating) ?: 0f) > 0f) 0 else 1 }
+                            .thenByDescending { parseRating(it.rating) ?: 0f }
                     )
-                )
-                XtreamHubItem(
-                    id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
-                    detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
-                )
-            }.let { sortVodItems(it, sortOrder) }.bounded()
+                    VodSortOrder.RELEASE_YEAR -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamMovie> { if ((it.year ?: 0) > 0) 0 else 1 }
+                            .thenByDescending { it.year ?: 0 }
+                            .thenBy { if ((parseRating(it.rating) ?: 0f) > 0f) 0 else 1 }
+                            .thenByDescending { parseRating(it.rating) ?: 0f }
+                    )
+                }.bounded()
+                ordered.map { m ->
+                    val id = XtreamItemRegistry.vodId(acc.id, m.streamId)
+                    val rating = parseRating(m.rating)
+                    registry.register(
+                        XtreamResolvedItem(
+                            id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,
+                            imdbRating = rating, streamUrl = m.streamUrl,
+                            accountId = acc.id, streamId = m.streamId
+                        )
+                    )
+                    XtreamHubItem(
+                        id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
+                        imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                    )
+                }
+            }
+            XtreamSection.SERIES -> {
+                fun parseRating(raw: String?): Float? =
+                    raw?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
+                val raw = client.series(acc, categoryId).getOrThrow()
+                val ordered = when (sortOrder) {
+                    VodSortOrder.PLAYLIST_ORDER -> raw
+                    VodSortOrder.RECENTLY_ADDED -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamSeriesItem> { if ((it.addedAt ?: 0L) > 0L) 0 else 1 }
+                            .thenByDescending { it.addedAt ?: 0L }
+                    )
+                    VodSortOrder.RATING -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamSeriesItem> { if ((parseRating(it.rating) ?: 0f) > 0f) 0 else 1 }
+                            .thenByDescending { parseRating(it.rating) ?: 0f }
+                    )
+                    VodSortOrder.RELEASE_YEAR -> raw.sortedWith(
+                        compareBy<com.nuvio.tv.core.iptv.XtreamSeriesItem> { if ((it.year ?: 0) > 0) 0 else 1 }
+                            .thenByDescending { it.year ?: 0 }
+                            .thenBy { if ((parseRating(it.rating) ?: 0f) > 0f) 0 else 1 }
+                            .thenByDescending { parseRating(it.rating) ?: 0f }
+                    )
+                }.bounded()
+                ordered.map { s ->
+                    val id = XtreamItemRegistry.seriesId(acc.id, s.seriesId)
+                    val rating = parseRating(s.rating)
+                    registry.register(
+                        XtreamResolvedItem(
+                            id = id, type = ContentType.SERIES, name = s.name, poster = s.poster,
+                            description = s.plot, imdbRating = rating,
+                            streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                            accountId = acc.id, streamId = s.seriesId
+                        )
+                    )
+                    XtreamHubItem(
+                        id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
+                        detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                    )
+                }
+            }
         }
         return items
     }
