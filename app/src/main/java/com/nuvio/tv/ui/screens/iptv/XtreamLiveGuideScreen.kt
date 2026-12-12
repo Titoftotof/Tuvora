@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.rememberCoroutineScope
 import com.nuvio.tv.core.iptv.GuideDisplayPreferences
 import com.nuvio.tv.core.iptv.GuideLayoutPreset
@@ -1728,6 +1729,7 @@ internal fun GuideChannelRow(
                 .build()
         }
     }
+    val playingAccent = GuidePlayingAccent
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1746,7 +1748,7 @@ internal fun GuideChannelRow(
                     val markerWidth = 3.dp.toPx()
                     val start = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - markerWidth
                     drawRect(
-                        color = GuidePlayingAccent,
+                        color = playingAccent,
                         topLeft = Offset(start, 0f),
                         size = Size(markerWidth, size.height),
                     )
@@ -2060,7 +2062,8 @@ private val GUIDE_PREVIEW_TOP_PADDING = 10.dp
 private val GUIDE_PREVIEW_BOTTOM_PADDING = 8.dp
 private const val GUIDE_SKELETON_ROW_COUNT = 10
 
-private val GuidePlayingAccent = TiviMateStyle.PlayingAccent
+private val GuidePlayingAccent: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.PlayingAccent
 
 @Composable
 private fun GuidePlayingIndicator(color: Color = GuidePlayingAccent) {

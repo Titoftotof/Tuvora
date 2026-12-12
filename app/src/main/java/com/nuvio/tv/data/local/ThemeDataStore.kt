@@ -7,6 +7,7 @@ import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.AppFont
 import com.nuvio.tv.domain.model.AppTheme
 import com.nuvio.tv.domain.model.CustomThemeColors
+import com.nuvio.tv.domain.model.IptvColorStyle
 import com.nuvio.tv.domain.model.SettingsUiStyle
 import com.nuvio.tv.domain.model.ThemeSelection
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ class ThemeDataStore @Inject constructor(
     private val amoledModeKey = booleanPreferencesKey("amoled_mode")
     private val amoledSurfacesModeKey = booleanPreferencesKey("amoled_surfaces_mode")
     private val settingsUiStyleKey = stringPreferencesKey("settings_ui_style")
+    private val iptvColorStyleKey = stringPreferencesKey("iptv_color_style")
 
     val themeSelection: Flow<ThemeSelection> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
@@ -75,6 +77,18 @@ class ThemeDataStore @Inject constructor(
             } catch (e: IllegalArgumentException) {
                 SettingsUiStyle.CLASSIC
             }
+        }
+    }
+
+    val iptvColorStyle: Flow<IptvColorStyle> = profileManager.activeProfileId.flatMapLatest { pid ->
+        factory.get(pid, FEATURE).data.map { prefs ->
+            IptvColorStyle.fromName(prefs[iptvColorStyleKey])
+        }
+    }
+
+    suspend fun setIptvColorStyle(style: IptvColorStyle) {
+        store().edit { prefs ->
+            prefs[iptvColorStyleKey] = style.name
         }
     }
 

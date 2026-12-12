@@ -80,6 +80,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -169,7 +170,12 @@ import com.nuvio.tv.domain.model.CardDepthStyle
 import com.nuvio.tv.domain.model.CosmeticEntitlement
 import com.nuvio.tv.domain.model.DiscoverLocation
 import com.nuvio.tv.domain.model.ExperienceMode
+import androidx.compose.runtime.ReadOnlyComposable
+import com.nuvio.tv.domain.model.IptvColorStyle
 import com.nuvio.tv.domain.model.IptvSidebarMode
+import com.nuvio.tv.ui.screens.iptv.LocalTiviMatePalette
+import com.nuvio.tv.ui.screens.iptv.TiviMatePalettes
+import com.nuvio.tv.ui.screens.iptv.TiviMateStyle
 import com.nuvio.tv.domain.model.MemberAccess
 import com.nuvio.tv.domain.model.ProfileBackgroundSelection
 import com.nuvio.tv.domain.model.SidebarDestination
@@ -277,7 +283,8 @@ private data class MainUiPrefs(
     val settingsUiStyle: SettingsUiStyle = SettingsUiStyle.CLASSIC,
     val cardDepthStyle: CardDepthStyle = CardDepthStyle(),
     val landscapePosterMode: Boolean = false,
-    val alwaysBackdropWithLogo: Boolean = false
+    val alwaysBackdropWithLogo: Boolean = false,
+    val iptvColorStyle: IptvColorStyle = IptvColorStyle.Default
 )
 
 @AndroidEntryPoint
@@ -602,8 +609,11 @@ open class MainActivity : ComponentActivity() {
                 }
                 val landscapePrefsFlow = combine(
                     layoutPreferenceDataStore.modernLandscapePostersEnabled,
-                    layoutPreferenceDataStore.alwaysShowLandscapeClearlogo
-                ) { landscape, backdropWithLogo -> landscape to backdropWithLogo }
+                    layoutPreferenceDataStore.alwaysShowLandscapeClearlogo,
+                    themeDataStore.iptvColorStyle
+                ) { landscape, backdropWithLogo, iptvColorStyle ->
+                    Triple(landscape, backdropWithLogo, iptvColorStyle)
+                }
 
                 combine(
                     themeAndExperienceFlow,
@@ -611,7 +621,7 @@ open class MainActivity : ComponentActivity() {
                     extraFeaturesFlow,
                     layoutPreferenceDataStore.cardDepthStyle,
                     landscapePrefsFlow
-                ) { themePrefs, layoutPrefs, extraPrefs, cardDepthStyle, (landscapePosterMode, alwaysBackdropWithLogo) ->
+                ) { themePrefs, layoutPrefs, extraPrefs, cardDepthStyle, (landscapePosterMode, alwaysBackdropWithLogo, iptvColorStyle) ->
                     themePrefs.copy(
                         hasChosenLayout = layoutPrefs.hasChosenLayout,
                         sidebarCollapsed = layoutPrefs.sidebarCollapsed,
@@ -628,7 +638,8 @@ open class MainActivity : ComponentActivity() {
                         settingsUiStyle = extraPrefs.settingsUiStyle,
                         cardDepthStyle = cardDepthStyle,
                         landscapePosterMode = landscapePosterMode,
-                        alwaysBackdropWithLogo = alwaysBackdropWithLogo
+                        alwaysBackdropWithLogo = alwaysBackdropWithLogo,
+                        iptvColorStyle = iptvColorStyle
                     )
                 }
             }
@@ -756,7 +767,13 @@ open class MainActivity : ComponentActivity() {
                     com.nuvio.tv.core.player.LocalTrailerPlayerPool provides trailerPlayerPool,
                     LocalSplashBackground provides splashBackground,
                     LocalStartupLoadingState provides startupLoadingState,
-                    LocalStartupSplashEnabled provides startupSplashEnabled
+                    LocalStartupSplashEnabled provides startupSplashEnabled,
+                    LocalTiviMatePalette provides run {
+                        val accent = NuvioTheme.colors.Secondary
+                        remember(mainUiPrefs.iptvColorStyle, accent) {
+                            TiviMatePalettes.forStyle(mainUiPrefs.iptvColorStyle, appAccent = accent)
+                        }
+                    }
                 ) {
                 // D1: a different account signed in over a lost session's kept data — ask, never merge.
                 val accountSwitchPrompt by authManager.accountSwitchPrompt.collectAsState()
@@ -1633,6 +1650,14 @@ private fun LegacySidebarScaffold(
     val profileFocusRequester = remember { FocusRequester() }
     var pendingContentFocusTransfer by remember { mutableStateOf(false) }
     var pendingSidebarFocusRequest by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showSidebar) {
+        if (!showSidebar) {
+            pendingSidebarFocusRequest = false
+            pendingContentFocusTransfer = false
+            drawerState.setValue(DrawerValue.Closed)
+        }
+    }
     // Bumped on every key event the drawer sees so the auto-collapse timer
     // resets while the user navigates between drawer items.
     var legacyDrawerInteractionVersion by remember { mutableStateOf(0) }
@@ -1693,7 +1718,7 @@ private fun LegacySidebarScaffold(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        scrimBrush = TiviSidebarScrim,
+        scrimBrush = if (showSidebar) TiviSidebarScrim else TransparentScrim,
         drawerContent = { drawerValue ->
             if (showSidebar) {
                 val isExpanded = drawerValue == DrawerValue.Open
@@ -1703,12 +1728,22 @@ private fun LegacySidebarScaffold(
                     label = "legacySidebarWidth"
                 )
                 if (drawerWidth > 1.dp) {
+                    val isIptvRoute = currentRoute == Screen.XtreamHub.route ||
+                        currentRoute == Screen.IptvLive.route ||
+                        currentRoute == Screen.IptvMovies.route ||
+                        currentRoute == Screen.IptvSeries.route
+                    val seamlessSidebar = TiviSidebarEdgeDivider.alpha == 0f
+                    val sidebarBg = if (seamlessSidebar && !isIptvRoute) {
+                        NuvioTheme.colors.Background
+                    } else {
+                        TiviSidebarSurface
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(drawerWidth)
                             .clip(RectangleShape)
-                            .background(TiviSidebarSurface)
+                            .background(sidebarBg)
                             .selectableGroup()
                             .handleSidebarBack(
                                 enabled = isExpanded && currentRoute in rootRoutes,
@@ -1874,13 +1909,15 @@ private fun LegacySidebarScaffold(
                                 val settingsUpRequester = mainItems.lastOrNull()?.route?.let {
                                     drawerItemFocusRequesters[it]
                                 } ?: if (hasProfileItem) profileFocusRequester else FocusRequester.Cancel
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        .height(1.dp)
-                                        .background(TiviSidebarDivider)
-                                )
+                                if (isExpanded || !seamlessSidebar) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            .height(1.dp)
+                                            .background(TiviSidebarDivider)
+                                    )
+                                }
                                 key(bottomItem.route) {
                                     LegacySidebarButton(
                                         label = bottomItem.label,
@@ -1917,14 +1954,17 @@ private fun LegacySidebarScaffold(
                             }
                         }
 
-                        // Subtle right-edge hairline separator (matches TiviMate's rail edge).
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .width(1.dp)
-                                .background(TiviSidebarDivider)
-                        )
+                        // Subtle right-edge hairline separator (matches TiviMate's rail edge;
+                        // transparent in Deep Black so the rail blends invisibly into the background).
+                        if (TiviSidebarEdgeDivider.alpha > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .width(1.dp)
+                                    .background(TiviSidebarEdgeDivider)
+                            )
+                        }
                     }
                 }
             }
@@ -1944,31 +1984,30 @@ private fun LegacySidebarScaffold(
                 .fillMaxSize()
                 .padding(start = contentStartPadding)
                 .onPreviewKeyEvent { keyEvent ->
-                    // Long-press Back on a root route directly opens the sidebar,
-                    // bypassing the "scroll row to start" BackHandler in home content.
-                    if (keyEvent.key == Key.Back) {
-                        if (
-                            keyEvent.type == KeyEventType.KeyDown &&
-                            showSidebar &&
-                            drawerState.currentValue == DrawerValue.Closed &&
-                            currentRoute in rootRoutes &&
-                            keyEvent.nativeKeyEvent.isLongPress
-                        ) {
-                            if (!longPressBackHeld.value) {
-                                longPressBackHeld.value = true
-                                pendingSidebarFocusRequest = true
-                                drawerState.setValue(DrawerValue.Open)
-                            }
-                            return@onPreviewKeyEvent true
-                        }
-                        if (longPressBackHeld.value) {
-                            if (keyEvent.type == KeyEventType.KeyUp) longPressBackHeld.value = false
-                            return@onPreviewKeyEvent true
-                        }
+                    if (keyEvent.key == Key.Back && longPressBackHeld.value) {
+                        if (keyEvent.type == KeyEventType.KeyUp) longPressBackHeld.value = false
+                        return@onPreviewKeyEvent true
                     }
                     false
                 }
                 .onKeyEvent { keyEvent ->
+                    // Long-press Back on a root route directly opens the sidebar (bubbling phase so
+                    // child screens like the Live TV guide can consume long-press Back first).
+                    if (
+                        keyEvent.key == Key.Back &&
+                        keyEvent.type == KeyEventType.KeyDown &&
+                        showSidebar &&
+                        drawerState.currentValue == DrawerValue.Closed &&
+                        currentRoute in rootRoutes &&
+                        keyEvent.nativeKeyEvent.isLongPress
+                    ) {
+                        if (!longPressBackHeld.value) {
+                            longPressBackHeld.value = true
+                            pendingSidebarFocusRequest = true
+                            drawerState.setValue(DrawerValue.Open)
+                        }
+                        return@onKeyEvent true
+                    }
                     val openKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
                     if (
                         showSidebar &&
@@ -2011,21 +2050,34 @@ private fun LegacySidebarScaffold(
     }
 }
 
-private val TiviSidebarSurface = Color(0xFF232629)
-private val TiviSidebarDivider = Color(0x1AFFFFFF)
-private val TiviSidebarFocusSurface = Color(0xFFE4E7EB)
-private val TiviSidebarFocusContent = Color(0xFF111518)
-private val TiviSidebarSelectedSurface = Color(0xFF2E343B)
-private val TiviSidebarCollapsedSelectedBg = Color(0x1AFFFFFF)
-private val TiviSidebarTextSelected = Color(0xFFF1F4F8)
-private val TiviSidebarTextDefault = Color(0xFFB4BDC6)
-private val TiviSidebarIconCollapsedMuted = Color(0xFF8B949E)
-private val TiviSidebarActiveIndicator = Color(0xFF38BDF8)
+private val TiviSidebarSurface: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarSurface
+private val TiviSidebarDivider: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.divider
+private val TiviSidebarEdgeDivider: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarEdgeDivider
+private val TiviSidebarFocusSurface: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.focusSurface
+private val TiviSidebarFocusContent: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.focusContent
+private val TiviSidebarSelectedSurface: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarSelectedSurface
+private val TiviSidebarCollapsedSelectedBg: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarCollapsedSelectedBg
+private val TiviSidebarTextSelected: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.textPrimary
+private val TiviSidebarTextDefault: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarTextDefault
+private val TiviSidebarIconCollapsedMuted: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.sidebarIconMuted
+private val TiviSidebarActiveIndicator: Color
+    @Composable @ReadOnlyComposable get() = TiviMateStyle.palette.accent
 private val TiviSidebarItemShape = RoundedCornerShape(6.dp)
 private val TiviSidebarIndicatorShape = RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp)
 private val TiviSidebarScrim = Brush.horizontalGradient(
     listOf(Color(0x99000000), Color(0x40000000))
 )
+private val TransparentScrim = SolidColor(Color.Transparent)
 
 @Composable
 private fun LegacySidebarButton(
@@ -2347,29 +2399,9 @@ private fun ModernSidebarScaffold(
                     else Modifier
                 )
                 .onPreviewKeyEvent { keyEvent ->
-                    // Long-press Back on a root route directly opens the sidebar,
-                    // bypassing the "scroll row to start" BackHandler in home content.
-                    if (keyEvent.key == Key.Back) {
-                        if (
-                            keyEvent.type == KeyEventType.KeyDown &&
-                            showSidebar &&
-                            !isSidebarExpanded &&
-                            !sidebarCollapsePending &&
-                            currentRoute in rootRoutes &&
-                            keyEvent.nativeKeyEvent.isLongPress
-                        ) {
-                            if (!longPressBackHeld.value) {
-                                longPressBackHeld.value = true
-                                isSidebarExpanded = true
-                                sidebarCollapsePending = false
-                                pendingSidebarFocusRequest = true
-                            }
-                            return@onPreviewKeyEvent true
-                        }
-                        if (longPressBackHeld.value) {
-                            if (keyEvent.type == KeyEventType.KeyUp) longPressBackHeld.value = false
-                            return@onPreviewKeyEvent true
-                        }
+                    if (keyEvent.key == Key.Back && longPressBackHeld.value) {
+                        if (keyEvent.type == KeyEventType.KeyUp) longPressBackHeld.value = false
+                        return@onPreviewKeyEvent true
                     }
                     if (
                         isSidebarExpanded &&
@@ -2384,6 +2416,25 @@ private fun ModernSidebarScaffold(
                     }
                 }
                 .onKeyEvent { keyEvent ->
+                    // Long-press Back on a root route directly opens the sidebar (bubbling phase so
+                    // child screens like the Live TV guide can consume long-press Back first).
+                    if (
+                        keyEvent.key == Key.Back &&
+                        keyEvent.type == KeyEventType.KeyDown &&
+                        showSidebar &&
+                        !isSidebarExpanded &&
+                        !sidebarCollapsePending &&
+                        currentRoute in rootRoutes &&
+                        keyEvent.nativeKeyEvent.isLongPress
+                    ) {
+                        if (!longPressBackHeld.value) {
+                            longPressBackHeld.value = true
+                            isSidebarExpanded = true
+                            sidebarCollapsePending = false
+                            pendingSidebarFocusRequest = true
+                        }
+                        return@onKeyEvent true
+                    }
                     if (showSidebar && !isSidebarExpanded && keyEvent.type == KeyEventType.KeyDown) {
                         if (!keepFloatingPillExpanded) {
                             when (keyEvent.key) {

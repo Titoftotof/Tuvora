@@ -371,6 +371,12 @@
     <string name="appearance_startup_splash_subtitle">Show logo and loading indicator after selecting a profile</string>
     <string name="appearance_settings_style">Settings Style</string>
     <string name="appearance_settings_style_subtitle">Choose how the settings screens are presented</string>
+    <string name="appearance_iptv_color_style">Live TV &amp; IPTV Colors</string>
+    <string name="appearance_iptv_color_style_subtitle">Colors of the TV guide, movies, series and side menu. The layout stays the same.</string>
+    <string name="iptv_color_style_tivimate">TiviMate</string>
+    <string name="iptv_color_style_tivimate_desc">Slate greys with a light blue tint</string>
+    <string name="iptv_color_style_deep_black">Deep Black</string>
+    <string name="iptv_color_style_deep_black_desc">Neutral, deep blacks like the original app</string>
     <string name="appearance_launcher_artwork">Launcher Artwork</string>
     <string name="appearance_launcher_artwork_subtitle">Choose how Tuvora appears on your TV home screen</string>
     <string name="ambient_mode_title">Ambient Mode</string>

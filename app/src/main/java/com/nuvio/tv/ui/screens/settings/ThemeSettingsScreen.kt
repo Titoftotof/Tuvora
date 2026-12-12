@@ -11,6 +11,7 @@ import android.content.ContextWrapper
 import android.os.Process
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -72,9 +73,11 @@ import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.AppIconOption
 import com.nuvio.tv.domain.model.AppTheme
 import com.nuvio.tv.domain.model.CustomThemeColors
+import com.nuvio.tv.domain.model.IptvColorStyle
 import com.nuvio.tv.domain.model.SettingsUiStyle
 import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
+import com.nuvio.tv.ui.screens.iptv.TiviMatePalettes
 import com.nuvio.tv.ui.theme.ThemeColors
 import com.nuvio.tv.ui.theme.accentBrush
 import com.nuvio.tv.ui.theme.getFontFamily
@@ -144,6 +147,7 @@ fun ThemeSettingsContent(
     }
 
     val styleFocusRequesters = remember { SettingsUiStyle.entries.associateWith { FocusRequester() } }
+    val iptvColorStyleFocusRequesters = remember { IptvColorStyle.entries.associateWith { FocusRequester() } }
     val firstThemeFocusRequester = remember { FocusRequester() }
     val customThemeFocusRequester = remember { FocusRequester() }
     LaunchedEffect(showCustomThemeDialog, uiState.availableThemes) {
@@ -259,6 +263,33 @@ fun ThemeSettingsContent(
                             )
                         }
                     )
+                }
+            }
+
+            SettingsGroupCard(
+                modifier = Modifier.fillMaxWidth(),
+                title = stringResource(R.string.appearance_iptv_color_style),
+                subtitle = stringResource(R.string.appearance_iptv_color_style_subtitle)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(horizontal = NuvioTheme.spacing.xs, vertical = NuvioTheme.spacing.xs)
+                        .settingsOptionRow(iptvColorStyleFocusRequesters.getValue(uiState.iptvColorStyle)),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    IptvColorStyle.entries.forEach { style ->
+                        IptvColorStyleOptionCard(
+                            style = style,
+                            isSelected = style == uiState.iptvColorStyle,
+                            onClick = { viewModel.onEvent(ThemeSettingsEvent.SelectIptvColorStyle(style)) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .focusRequester(iptvColorStyleFocusRequesters.getValue(style))
+                        )
+                    }
                 }
             }
 
@@ -566,6 +597,178 @@ private fun SettingsStyleOptionCard(
             )
         }
     }
+}
+
+@Composable
+private fun IptvColorStyleOptionCard(
+    style: IptvColorStyle,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(18.dp)
+    val previewShape = RoundedCornerShape(6.dp)
+    val appAccent = NuvioTheme.colors.Secondary
+    val palette = remember(style, appAccent) {
+        TiviMatePalettes.forStyle(style, appAccent = appAccent)
+    }
+    val title = style.localizedName()
+
+    Card(
+        onClick = onClick,
+        modifier = modifier
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused
+                if (isFocused != nowFocused) {
+                    isFocused = nowFocused
+                }
+            },
+        colors = CardDefaults.colors(
+            containerColor = NuvioTheme.colors.Background,
+            focusedContainerColor = NuvioTheme.colors.Background
+        ),
+        border = CardDefaults.border(
+            border = if (isSelected) Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.hairline),
+                shape = cardShape
+            ) else Border.None,
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
+                shape = cardShape
+            )
+        ),
+        shape = CardDefaults.shape(cardShape),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {
+                    contentDescription = title
+                    role = Role.RadioButton
+                    this.selected = isSelected
+                }
+                .padding(NuvioTheme.spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Mini preview: sidebar | category panel (with focused row) | content background.
+            Row(
+                modifier = Modifier
+                    .width(72.dp)
+                    .height(44.dp)
+                    .clip(previewShape)
+                    .background(palette.background)
+                    .border(1.dp, palette.divider, previewShape)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(12.dp)
+                        .fillMaxHeight()
+                        .background(palette.sidebarSurface)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(2.dp)
+                            .height(10.dp)
+                            .background(palette.accent)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .width(26.dp)
+                        .fillMaxHeight()
+                        .background(palette.panelBackground)
+                        .padding(horizontal = 3.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .background(palette.focusSurface, RoundedCornerShape(2.dp))
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .background(palette.selectedSurface, RoundedCornerShape(2.dp))
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .background(palette.cellSurface, RoundedCornerShape(2.dp))
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .background(palette.cellLiveSurface, RoundedCornerShape(2.dp))
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .background(palette.cellSurface, RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isFocused || isSelected) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.TextSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    )
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = NuvioTheme.colors.Secondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .align(Alignment.CenterEnd)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxs))
+
+                Text(
+                    text = style.localizedDescription(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NuvioTheme.colors.TextTertiary,
+                    maxLines = 2
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IptvColorStyle.localizedName(): String = when (this) {
+    IptvColorStyle.TIVIMATE -> stringResource(R.string.iptv_color_style_tivimate)
+    IptvColorStyle.DEEP_BLACK -> stringResource(R.string.iptv_color_style_deep_black)
+}
+
+@Composable
+private fun IptvColorStyle.localizedDescription(): String = when (this) {
+    IptvColorStyle.TIVIMATE -> stringResource(R.string.iptv_color_style_tivimate_desc)
+    IptvColorStyle.DEEP_BLACK -> stringResource(R.string.iptv_color_style_deep_black_desc)
 }
 
 @Composable
