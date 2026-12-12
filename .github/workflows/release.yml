@@ -193,6 +193,8 @@ jobs:
           mkdir -p dist
           cp "app/build/outputs/apk/full/release/app-full-universal-release.apk" \
             "dist/Tuvora-TV-${{ steps.ver.outputs.version }}.apk"
+          cp "app/build/outputs/apk/full/release/app-full-universal-release.apk" \
+            "dist/Tuvora-TV-latest.apk"
           cp "app/build/outputs/apk/full/release/app-full-arm64-v8a-release.apk" \
             "dist/Tuvora-TV-${{ steps.ver.outputs.version }}-arm64-v8a.apk"
           cp "app/build/outputs/apk/full/release/app-full-armeabi-v7a-release.apk" \
