@@ -289,9 +289,13 @@ class CleanLiveSurfaceCoordinatorTest {
         coordinator.presentFreezeFrame(LiveFreezeFramePolicy.Overlay.HIDDEN)
         assertEquals(android.view.View.GONE, overlay.visibility)
 
+        coordinator.presentFreezeFrame(LiveFreezeFramePolicy.Overlay.FROZEN)
+        assertEquals("a lifted transition frame must not reappear on the next channel", android.view.View.GONE, overlay.visibility)
+
+        coordinator.captureFrame()
         coordinator.presentFreezeFrame(LiveFreezeFramePolicy.Overlay.DIMMED)
         assertEquals(android.view.View.VISIBLE, overlay.visibility)
-        assertTrue("a failure dims the frame under the error", overlay.alpha < 1f)
+        assertTrue("a failure dims the current stream's frame under the error", overlay.alpha < 1f)
 
         coordinator.presentFreezeFrame(LiveFreezeFramePolicy.Overlay.CLEARED)
         assertEquals(android.view.View.GONE, overlay.visibility)

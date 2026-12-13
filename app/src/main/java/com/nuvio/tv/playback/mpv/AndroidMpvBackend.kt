@@ -300,7 +300,7 @@ internal class AndroidMpvBackend(
     override suspend fun seekTo(positionMs: Long): PlaybackResult<Unit> = onNativeLane(FailurePhase.PLAYBACK) {
         if (lifecycle !in activeStates || positionMs < 0) return@onNativeLane stateFailure(FailurePhase.PLAYBACK)
         runCatching {
-            core.command("seek", (positionMs / 1_000.0).toString(), "absolute+exact")
+            core.command("seek", (positionMs / 1_000.0).toString(), "absolute+keyframes")
             this@AndroidMpvBackend.positionMs = positionMs
             emitTimelineFacts()
         }.fold(

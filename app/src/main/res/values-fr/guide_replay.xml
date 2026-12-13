@@ -1,0 +1,5 @@
+<resources>
+    <string name="guide_replay_seek_unavailable">Avance et retour indisponibles sur ce replay</string>
+    <string name="guide_start_over">Reprendre au début</string>
+    <string name="guide_watch_live">Regarder en direct</string>
+</resources>

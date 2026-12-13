@@ -42,10 +42,13 @@ class LiveFreezeFramePolicyTest {
     }
 
     @Test
-    fun `a stall while playing holds the frame without capturing it`() {
-        val stalled = snapshot(PlaybackState.PLAYING, generation = 1, rendered = true, buffering = true)
-        assertEquals(LiveFreezeFramePolicy.Overlay.FROZEN, policy.overlay(stalled))
-        assertFalse(policy.mayCapture(stalled))
+    fun `an in-place buffering stall keeps the live surface uncovered without capturing`() {
+        val playingBuffering = snapshot(PlaybackState.PLAYING, generation = 1, rendered = true, buffering = true)
+        val degradedBuffering = snapshot(PlaybackState.DEGRADED, generation = 1, rendered = true, buffering = true)
+        assertEquals(LiveFreezeFramePolicy.Overlay.HIDDEN, policy.overlay(playingBuffering))
+        assertEquals(LiveFreezeFramePolicy.Overlay.HIDDEN, policy.overlay(degradedBuffering))
+        assertFalse(policy.mayCapture(playingBuffering))
+        assertFalse(policy.mayCapture(degradedBuffering))
     }
 
     @Test

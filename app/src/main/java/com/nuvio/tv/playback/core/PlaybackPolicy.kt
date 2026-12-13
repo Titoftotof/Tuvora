@@ -24,6 +24,12 @@ class PlaybackPolicy(
         val enabled: Boolean = true,
         val liveBytesToTracksMs: Long = 1_500L,
         val vodBytesToTracksMs: Long = 3_000L,
+        /**
+         * Xtream catch-up/timeshift servers often return HTTP 200 and initial bytes immediately,
+         * then spend 3-6 seconds seeking the archive before delivering PAT/PMT + keyframe.
+         * Using the 3s VOD budget falsely kills healthy replays with DEMUX_FAILED.
+         */
+        val catchUpBytesToTracksMs: Long = 10_000L,
         // Give non-4K hardware decoders time to initialize without a premature handoff.
         // This is only the tracks->decoder phase; first-frame and transport budgets stay separate.
         val liveTracksToReadyMs: Long = 2_500L,
@@ -47,6 +53,7 @@ class PlaybackPolicy(
                 require(highResolutionDecoderMs > 0)
                 require(liveBytesToTracksMs > 0)
                 require(vodBytesToTracksMs > 0)
+                require(catchUpBytesToTracksMs > 0)
                 require(liveTracksToReadyMs > 0)
                 require(vodTracksToReadyMs > 0)
                 require(liveReadyToFirstFrameMs > 0)
@@ -82,10 +89,10 @@ class PlaybackPolicy(
             network.readTimeoutMs.toLong(),
             network.callTimeoutMs?.toLong() ?: Long.MAX_VALUE,
         )
-        WatchdogPhase.BYTES_TO_TRACKS -> if (contentType == ContentType.LIVE) {
-            watchdogConfiguration.liveBytesToTracksMs
-        } else {
-            watchdogConfiguration.vodBytesToTracksMs
+        WatchdogPhase.BYTES_TO_TRACKS -> when (contentType) {
+            ContentType.LIVE -> watchdogConfiguration.liveBytesToTracksMs
+            ContentType.CATCH_UP -> watchdogConfiguration.catchUpBytesToTracksMs
+            ContentType.VOD -> watchdogConfiguration.vodBytesToTracksMs
         }
         WatchdogPhase.VIDEO_TRACKS_TO_READY -> decoderBudget(
             if (contentType == ContentType.LIVE) {

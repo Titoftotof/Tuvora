@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
@@ -727,6 +728,9 @@ private class AndroidMedia3Backend(
     override suspend fun seekTo(positionMs: Long): PlaybackResult<Unit> = withContext(dispatcher) {
         if (released || positionMs < 0) return@withContext backendFailure(FailurePhase.PLAYBACK)
         runCatching {
+            // Snap to the nearest keyframe (same as VOD) instead of default EXACT, which decodes
+            // every frame from the prior keyframe and makes IPTV catch-up seeks stall/pause.
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             player.seekTo(positionMs)
             publishTimelineFacts()
         }.fold(

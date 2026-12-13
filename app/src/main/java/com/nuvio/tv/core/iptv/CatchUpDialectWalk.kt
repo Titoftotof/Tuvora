@@ -120,6 +120,11 @@ class CatchUpDialectWalk(private val memory: WinnerMemory) {
         return Step.Next(session.attempt())
     }
 
+    /** Clears any in-flight walk for [accountId] so the next [begin] starts from the top of the ladder. */
+    fun reset(accountId: String) {
+        sessions.remove(accountId)
+    }
+
     /** The current attempt played: remember the proof, end the walk. */
     fun onSuccess(token: Long): Step {
         val session = sessionFor(token) ?: return Step.Stale

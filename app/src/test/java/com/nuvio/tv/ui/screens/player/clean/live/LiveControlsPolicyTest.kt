@@ -26,6 +26,29 @@ class LiveControlsPolicyTest {
     ) = LiveControlsPolicy.keyAction(key, down, visible, paused, panel)
 
     @Test
+    fun `focused replay clock previews on down, commits on up, and leaves panels alone`() {
+        fun action(key: Key, down: Boolean = true, panel: Boolean = false) =
+            LiveControlsPolicy.keyAction(
+                key, down, controlsVisible = true, paused = true, panelOpen = panel,
+                isRepeat = true, isReplay = true, canSeekReplay = true, replayBarFocused = true,
+            )
+        assertEquals(KeyAction.SEEK_FORWARD, action(Key.DirectionRight))
+        assertEquals(KeyAction.SEEK_BACKWARD, action(Key.DirectionLeft))
+        assertEquals(KeyAction.COMMIT_SEEK, action(Key.DirectionRight, down = false))
+        assertEquals(KeyAction.COMMIT_SEEK, action(Key.DirectionLeft, down = false))
+        assertEquals(KeyAction.COMMIT_SEEK, action(Key.MediaFastForward, down = false))
+        assertEquals(KeyAction.PASS, action(Key.DirectionLeft, panel = true))
+        assertEquals(KeyAction.PASS_AND_KEEP_ALIVE, action(Key.DirectionDown))
+        assertEquals(
+            KeyAction.COMMIT_SEEK,
+            LiveControlsPolicy.keyAction(
+                Key.DirectionRight, isKeyDown = false, controlsVisible = false,
+                paused = false, panelOpen = false, isReplay = true, canSeekReplay = true,
+            ),
+        )
+    }
+
+    @Test
     fun `seek keys target seekable replay and visible controls retain the D-pad`() {
         fun replayKey(key: Key, visible: Boolean, seekable: Boolean = true) =
             LiveControlsPolicy.keyAction(

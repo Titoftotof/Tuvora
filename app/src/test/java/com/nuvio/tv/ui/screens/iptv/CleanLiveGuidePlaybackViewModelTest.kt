@@ -57,9 +57,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
 class CleanLiveGuidePlaybackViewModelTest {
     @Test
     fun `replay replaces pending direct tune and keeps its session when collapsed`() = runTest {
@@ -130,9 +132,45 @@ class CleanLiveGuidePlaybackViewModelTest {
         seek(30_000L, 10_000L)
         seek(30_000L, -10_000L)
         seek(5_000L, -10_000L)
-        seek(55_000L, 10_000L)
+        // 60 s programme: forward stops 5 s short of its end, and is ignored once past that point.
+        seek(50_000L, 10_000L)
+        seek(58_000L, 10_000L)
         seek(30_000L, 10_000L, seekable = false)
-        assertEquals(listOf(40_000L, 20_000L, 0L, 60_000L), host.seekPositions)
+        assertEquals(listOf(40_000L, 20_000L, 0L, 55_000L), host.seekPositions)
+        vm.releaseBeforeExit()
+    }
+
+    @Test
+    fun `paused replay previews consecutive steps and commits one bounded seek without resuming`() = runTest {
+        val fixture = fixture(ownerDispatcher = StandardTestDispatcher(testScheduler))
+        val vm = fixture.viewModel
+        val host = fixture.firstHost
+        vm.attach(fixture.initial.contentId, fixture.activity, fixture.lifecycle, fixture.owner)
+        vm.requestTuneCatchUp(fixture.replaySelection(), "Replay", null, fixture.activity, fixture.lifecycle, fixture.owner)
+        advanceUntilIdle()
+        vm.requestPause()
+        host.snapshotFlow.value = host.snapshot.value.copy(positionMs = 20_000L, durationMs = 35_000L, seekable = true)
+        runCurrent()
+        assertEquals(20_000L, vm.replayPositionMs.value)
+        vm.requestPreviewSeekBy(10_000L)
+        assertEquals(30_000L, vm.replayPositionMs.value)
+        // 35 s stream: forward stops 5 s short of the end instead of ending the replay.
+        vm.requestPreviewSeekBy(10_000L)
+        assertEquals(30_000L, vm.replayPositionMs.value)
+        vm.requestPreviewSeekBy(-10_000L)
+        assertEquals(20_000L, vm.replayPositionMs.value)
+        // Previewing never seeks until the user releases the key (VOD scrub behaviour).
+        advanceUntilIdle()
+        assertTrue(host.seekPositions.isEmpty())
+        vm.requestCommitPreviewSeek()
+        runCurrent()
+        assertEquals(listOf(20_000L), host.seekPositions)
+        // Once the player emits the post-seek position, the clock follows real playback immediately.
+        host.snapshotFlow.value = host.snapshot.value.copy(positionMs = 22_000L, durationMs = 35_000L, seekable = true)
+        runCurrent()
+        assertEquals(22_000L, vm.replayPositionMs.value)
+        assertTrue("pause" in fixture.operations)
+        assertFalse("resume" in fixture.operations)
         vm.releaseBeforeExit()
     }
 

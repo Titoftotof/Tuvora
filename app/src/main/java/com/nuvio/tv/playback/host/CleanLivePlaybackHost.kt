@@ -345,9 +345,10 @@ internal class CleanLivePlaybackHost private constructor(
             // The surface lease captures at interruption boundaries. Periodic PixelCopy during
             // playback stalls Amlogic's video buffer queue and starves audio on the shared thread.
             hostScope.launch {
-                controller.snapshot.collect { snapshot ->
-                    surfaces.presentFreezeFrame(LiveFreezeFramePolicy.overlay(snapshot))
-                }
+                controller.snapshot
+                    .map(LiveFreezeFramePolicy::overlay)
+                    .distinctUntilChanged()
+                    .collect { overlay -> surfaces.presentFreezeFrame(overlay) }
             }
             val quality = PlaybackQualityAccumulator(now = clockMs)
             hostScope.launch {

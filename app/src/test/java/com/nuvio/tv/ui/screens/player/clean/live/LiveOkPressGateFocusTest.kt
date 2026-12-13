@@ -49,7 +49,7 @@ class LiveOkPressGateFocusTest {
     private lateinit var pressed: AndroidKeyEvent
 
     /** Real TV ControlButton and focus transfer, without a network stream or playback engine. */
-    private fun setup(guarded: Boolean = true, startFullscreen: Boolean = true) {
+    private fun setup(guarded: Boolean = true, startFullscreen: Boolean = true, replay: Boolean = false) {
         fullscreen = startFullscreen
         rule.setContent {
             hostView = LocalView.current
@@ -69,6 +69,8 @@ class LiveOkPressGateFocusTest {
                             paused = false,
                             panelOpen = false,
                             isRepeat = event.nativeKeyEvent.repeatCount > 0,
+                            isReplay = replay,
+                            canSeekReplay = replay,
                         ) else LiveControlsPolicy.KeyAction.PASS
                         val action = if (guarded) gate.keyAction(event, fullscreen, proposed) else proposed
                         when (action) {
@@ -92,6 +94,14 @@ class LiveOkPressGateFocusTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    @Test fun `opening replay controls with OK does not pause playback`() {
+        setup(replay = true)
+        rule.onRoot().performKeyInput { keyDown(Key.DirectionCenter) }
+        rule.onNodeWithContentDescription("Pause").assertIsFocused()
+        rule.onRoot().performKeyInput { keyUp(Key.DirectionCenter) }
+        rule.runOnIdle { assertEquals(0, pauses) }
     }
 
     @Test fun `unprotected reveal can click the newly focused pause button on release`() {

@@ -145,6 +145,14 @@ class PlaybackPolicyTest {
             ),
         )
         assertEquals(
+            10_000L,
+            policy.watchdogDelayMs(
+                PlaybackPolicy.WatchdogPhase.BYTES_TO_TRACKS,
+                ContentType.CATCH_UP,
+                network,
+            ),
+        )
+        assertEquals(
             2_500L,
             policy.watchdogDelayMs(
                 PlaybackPolicy.WatchdogPhase.VIDEO_TRACKS_TO_READY,

@@ -1,25 +1,40 @@
 package com.nuvio.tv.ui.screens.player.clean.live
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -55,8 +70,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -122,7 +139,13 @@ internal fun BoxScope.LiveControlsOverlay(
     moreOpen: Boolean,
     primaryFocus: FocusRequester,
     actions: LiveOverlayActions,
+    replayPosition: StateFlow<Long>? = null,
+    replayDurationMs: Long? = null,
+    replaySeekable: Boolean = false,
+    onReplayFocus: (Boolean) -> Unit = {},
 ) {
+    val replayPlayFocus = remember { FocusRequester() }
+    val interactive = replayPosition != null && replaySeekable && !buttons.retry
     val playPainter = rememberRawSvgPainter(R.raw.ic_player_play)
     val pausePainter = rememberRawSvgPainter(R.raw.ic_player_pause)
     val subtitlePainter = rememberRawSvgPainter(R.raw.ic_player_subtitles)
@@ -201,8 +224,16 @@ internal fun BoxScope.LiveControlsOverlay(
             }
 
             Spacer(Modifier.height(NuvioTheme.spacing.md))
-            // The airing programme's elapsed share where VOD has its seek bar. Not focusable.
-            ProgrammeLine(LiveControlsPolicy.programmeProgress(info.nowStartMs, info.nowEndMs, nowMs))
+            if (replayPosition == null) {
+                ProgrammeLine(LiveControlsPolicy.programmeProgress(info.nowStartMs, info.nowEndMs, nowMs))
+            } else {
+                val programmeMs = ((info.nowEndMs ?: 0L) - (info.nowStartMs ?: 0L)).coerceAtLeast(1L)
+                ReplayLine(
+                    replayPosition, minOf(programmeMs, replayDurationMs?.takeIf { it > 0 } ?: programmeMs),
+                    interactive, primaryFocus, replayPlayFocus, onReplayFocus, actions.onPlayPause,
+                    info.status == LiveControlsPolicy.Status.REPLAY || info.status == LiveControlsPolicy.Status.PAUSED,
+                )
+            }
             Spacer(Modifier.height(NuvioTheme.spacing.lg))
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -210,6 +241,11 @@ internal fun BoxScope.LiveControlsOverlay(
                     // The D-pad never leaves the button row: behind fullscreen video there is only the
                     // guide, and focus landing there would re-aim it. DOWN hides (VOD behaviour).
                     modifier = Modifier
+                        .onPreviewKeyEvent { event ->
+                            if (!interactive || moreOpen || event.key != Key.DirectionUp) return@onPreviewKeyEvent false
+                            if (event.type == KeyEventType.KeyDown) primaryFocus.requestFocus()
+                            true
+                        }
                         .focusGroup()
                         .focusProperties { onExit = { cancelFocusChange() } },
                     horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
@@ -230,7 +266,11 @@ internal fun BoxScope.LiveControlsOverlay(
                         iconPainter = if (paused) playPainter else pausePainter,
                         contentDescription = stringResource(if (paused) R.string.cd_play else R.string.cd_pause),
                         onClick = actions.onPlayPause,
-                        focusRequester = if (buttons.retry) null else primaryFocus,
+                        focusRequester = when {
+                            buttons.retry -> null
+                            interactive -> replayPlayFocus
+                            else -> primaryFocus
+                        },
                         onDownKey = actions.onHide,
                         onFocused = actions.onKeepAlive,
                     )
@@ -347,6 +387,102 @@ private fun LiveStatusBadge(status: LiveControlsPolicy.Status) {
             .background(if (status == LiveControlsPolicy.Status.LIVE || status == LiveControlsPolicy.Status.REPLAY) color else Color.White.copy(alpha = 0.16f))
             .padding(horizontal = NuvioTheme.spacing.sm, vertical = 2.dp),
     )
+}
+
+private fun replayTime(ms: Long): String {
+    val seconds = ms.coerceAtLeast(0L) / 1000
+    return "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+@Composable
+private fun ReplayLine(
+    clock: StateFlow<Long>,
+    durationMs: Long,
+    interactive: Boolean,
+    primary: FocusRequester,
+    play: FocusRequester,
+    onFocus: (Boolean) -> Unit,
+    onPlayPause: () -> Unit,
+    playbackReady: Boolean,
+) {
+    val position by clock.collectAsStateWithLifecycle()
+    var focused by remember(interactive) { mutableStateOf(false) }
+    val controls = if (!interactive) Modifier else Modifier
+        .focusRequester(primary)
+        .onFocusChanged {
+            focused = it.isFocused
+            onFocus(it.isFocused)
+        }
+        .onPreviewKeyEvent { event ->
+            when (event.key) {
+                Key.DirectionDown -> {
+                    if (event.type == KeyEventType.KeyDown) play.requestFocus()
+                    true
+                }
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                        onPlayPause()
+                    }
+                    true
+                }
+                // Never let focus escape out of the overlay onto the guide locked behind fullscreen video.
+                Key.DirectionUp, Key.DirectionLeft, Key.DirectionRight -> true
+                else -> false
+            }
+        }
+        .focusable()
+    Row(
+        modifier = controls.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val color = if (focused) NuvioTheme.colors.Primary else Color.White
+        Text(replayTime(position.coerceAtMost(durationMs)), color = color)
+        ReplayScrubber(
+            fraction = position.toFloat().div(durationMs).coerceIn(0f, 1f),
+            focused = focused,
+            modifier = Modifier.weight(1f),
+        )
+        Text(replayTime(durationMs), color = color)
+    }
+    if (playbackReady && !interactive) {
+        Text(stringResource(R.string.guide_replay_seek_unavailable), style = MaterialTheme.typography.bodySmall, color = Color.White)
+    }
+}
+
+private val REPLAY_THUMB = 16.dp
+
+/** The replay's seek bar: thin at rest, thicker with a handle while LEFT/RIGHT move it (VOD style). */
+@Composable
+private fun ReplayScrubber(fraction: Float, focused: Boolean, modifier: Modifier = Modifier) {
+    val progress by animateFloatAsState(fraction, tween(100), label = "replayProgress")
+    val trackHeight by animateDpAsState(if (focused) 8.dp else 4.dp, tween(120), label = "replayTrack")
+    val accent = NuvioTheme.colors.Primary
+    BoxWithConstraints(modifier.height(REPLAY_THUMB), contentAlignment = Alignment.CenterStart) {
+        val trackWidth = maxWidth
+        Box(
+            Modifier.fillMaxWidth().height(trackHeight)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.White.copy(alpha = if (focused) 0.45f else 0.2f)),
+        ) {
+            Box(Modifier.fillMaxHeight().width(trackWidth * progress).background(accent))
+        }
+        if (focused) {
+            Box(
+                Modifier
+                    .offset {
+                        val trackPx = trackWidth.toPx()
+                        val thumbPx = REPLAY_THUMB.toPx()
+                        val maxX = (trackPx - thumbPx).coerceAtLeast(0f)
+                        IntOffset((trackPx * progress - thumbPx / 2f).coerceIn(0f, maxX).roundToInt(), 0)
+                    }
+                    .size(REPLAY_THUMB)
+                    .clip(CircleShape)
+                    .background(accent)
+                    .border(2.dp, Color.White, CircleShape),
+            )
+        }
+    }
 }
 
 @Composable

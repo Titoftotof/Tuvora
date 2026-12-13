@@ -21,6 +21,7 @@ import com.nuvio.tv.playback.core.PlaybackTrackCatalog
 import com.nuvio.tv.playback.ui.LivePlaybackUiStatusCode
 import com.nuvio.tv.ui.components.player.PlayerControlsTiming
 import com.nuvio.tv.ui.screens.player.clean.live.LiveControlsOverlay
+import com.nuvio.tv.ui.screens.player.PlayerScrubRates
 import com.nuvio.tv.ui.screens.player.clean.live.LiveControlsPolicy
 import com.nuvio.tv.ui.screens.player.clean.live.LiveOkPressGate
 import com.nuvio.tv.ui.screens.player.clean.live.LiveOverlayActions
@@ -602,7 +603,12 @@ fun LiveGuide(
         }
     }
     // Shown controls take the D-pad, starting on Retry (when offered) or play/pause.
-    LaunchedEffect(fullscreen, controlsVisible, livePanelOpen) {
+    val replaySeekable = isReplayPlaying && readyPlayback?.snapshot?.seekable == true && !liveFailed
+    // Seekable replay controls open on the bar: assume it holds focus until a button takes it, so
+    // a held LEFT/RIGHT repeating before the focus request lands still seeks instead of reaching
+    // the guide row that is locked behind fullscreen.
+    var replayBarFocused by remember(fullscreen, controlsVisible, replaySeekable) { mutableStateOf(replaySeekable) }
+    LaunchedEffect(fullscreen, controlsVisible, livePanelOpen, replaySeekable) {
         if (fullscreen && controlsVisible && !livePanelOpen) controlsPrimaryFocus.requestFocusOrFalse()
     }
     LaunchedEffect(fullscreen) { if (!fullscreen) { controlsVisible = false; zapReveal = false; moreOpen = false; livePanel = null } }
@@ -702,7 +708,8 @@ fun LiveGuide(
                     hasLineup = true,
                     zapReveal = zapReveal,
                     isReplay = isReplayPlaying,
-                    canSeekReplay = readyPlayback?.snapshot?.seekable == true,
+                    canSeekReplay = replaySeekable,
+                    replayBarFocused = replayBarFocused && !moreOpen,
                 ) else LiveControlsPolicy.KeyAction.PASS
                 when (okPressGate.keyAction(event, fullscreen, proposed)) {
                     LiveControlsPolicy.KeyAction.PASS -> return@onPreviewKeyEvent false
@@ -715,12 +722,18 @@ fun LiveGuide(
                     LiveControlsPolicy.KeyAction.CONSUME -> Unit
                     LiveControlsPolicy.KeyAction.SHOW_CONTROLS -> { showControls(); zapReveal = false }
                     LiveControlsPolicy.KeyAction.TOGGLE_PAUSE -> { togglePause(); zapReveal = false }
-                    LiveControlsPolicy.KeyAction.SEEK_FORWARD -> {
-                        playbackViewModel.requestSeekBy(10_000L)
+                    LiveControlsPolicy.KeyAction.SEEK_FORWARD,
+                    LiveControlsPolicy.KeyAction.SEEK_BACKWARD -> {
+                        playbackViewModel.requestPreviewSeekBy(
+                            PlayerScrubRates.deltaMsForKeyRepeat(
+                                repeatCount = event.nativeKeyEvent.repeatCount,
+                                forward = proposed == LiveControlsPolicy.KeyAction.SEEK_FORWARD,
+                            ),
+                        )
                         showControls()
                     }
-                    LiveControlsPolicy.KeyAction.SEEK_BACKWARD -> {
-                        playbackViewModel.requestSeekBy(-10_000L)
+                    LiveControlsPolicy.KeyAction.COMMIT_SEEK -> {
+                        playbackViewModel.requestCommitPreviewSeek()
                         showControls()
                     }
                     // Menu opens labeled actions; entering it never changes the channel lineup.
@@ -1177,6 +1190,10 @@ fun LiveGuide(
                     favourite = overlayChannel?.contentId?.let { it in favoriteIds } == true,
                     moreOpen = moreOpen,
                     primaryFocus = controlsPrimaryFocus,
+                    replayPosition = if (isReplayPlaying) playbackViewModel.replayPositionMs else null,
+                    replayDurationMs = readyPlayback?.snapshot?.durationMs,
+                    replaySeekable = replaySeekable,
+                    onReplayFocus = { replayBarFocused = it },
                     actions = LiveOverlayActions(
                         onPlayPause = { togglePause() },
                         onZapPrevious = if (isReplayPlaying) null else {

@@ -525,12 +525,16 @@ internal fun GuideStartOverSheet(
             Spacer(Modifier.height(NuvioTheme.spacing.lg))
             Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
                 GuideSheetButton(
-                    label = "$REPLAY_GLYPH  Start over",
+                    label = "$REPLAY_GLYPH  ${stringResource(R.string.guide_start_over)}",
                     primary = true,
                     focusRequester = startOverFocus,
                     onClick = onStartOver,
                 )
-                GuideSheetButton(label = "▶  Watch live", primary = false, onClick = onWatchLive)
+                GuideSheetButton(
+                    label = "▶  ${stringResource(R.string.guide_watch_live)}",
+                    primary = false,
+                    onClick = onWatchLive,
+                )
             }
         }
     }

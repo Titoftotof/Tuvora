@@ -201,6 +201,62 @@ class IptvProviderPlaybackResolverTest {
     }
 
     @Test
+    fun `catch-up handoff keeps active dialect on demux failure and fresh retry restarts from first dialect`() = runTest {
+        val account = account(sourceType = XtreamAccount.SOURCE_XTREAM)
+        val resolver = resolver(account) { _, _, _, _ ->
+            error("catch-up must not use live resolver")
+        }
+        val window = ProviderCatchUpWindow(1_700_000_000_000L, 1_700_003_600_000L)
+        val selection = selection(
+            account = account,
+            source = ProviderSourceType.XTREAM,
+            contentType = ContentType.CATCH_UP,
+            window = window,
+        )
+
+        val first = resolver.resolve(
+            selection,
+            ProviderResolutionContext(ProviderResolutionTrigger.INITIAL),
+        ).success()
+        val demuxHandoff = resolver.resolve(
+            selection,
+            ProviderResolutionContext(
+                trigger = ProviderResolutionTrigger.HANDOFF,
+                previousFailure = ProviderResolutionFeedback(
+                    code = FailureCode.DEMUX_FAILED,
+                    domain = FailureDomain.DEMUX,
+                    phase = FailurePhase.ENGINE_START,
+                    dialectAdvanceEligibility = ProviderDialectAdvanceEligibility.TRANSPORT_OR_DEMUX_FAILURE,
+                ),
+            ),
+        ).success()
+        assertEquals(
+            "engine handoff on demux failure must let the fallback engine try the same URL",
+            first.request.url,
+            demuxHandoff.request.url,
+        )
+
+        val recoverySecond = resolver.resolve(
+            selection,
+            ProviderResolutionContext(
+                trigger = ProviderResolutionTrigger.RECOVERY,
+                previousFailure = feedback(ProviderDialectAdvanceEligibility.TRANSPORT_OR_DEMUX_FAILURE),
+            ),
+        ).success()
+        assertNotEquals(first.request.url, recoverySecond.request.url)
+
+        val freshRetry = resolver.resolve(
+            selection,
+            ProviderResolutionContext(ProviderResolutionTrigger.INITIAL),
+        ).success()
+        assertEquals(
+            "fresh INITIAL retry must restart from the primary dialect instead of staying stuck on fallback",
+            first.request.url,
+            freshRetry.request.url,
+        )
+    }
+
+    @Test
     fun `catch-up honors M3U8 account preference and rejects unsupported M3U archives`() = runTest {
         val xtream = account(sourceType = XtreamAccount.SOURCE_XTREAM, preferM3u8 = true)
         val xtreamResolver = resolver(xtream) { _, _, _, _ -> error("catch-up must not use live resolver") }

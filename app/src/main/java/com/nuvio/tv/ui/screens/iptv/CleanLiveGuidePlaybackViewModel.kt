@@ -14,6 +14,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.nuvio.tv.ui.navigation.LiveSessionSavedState
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.playback.core.ContentType
+import com.nuvio.tv.ui.screens.player.CatchUpPlaybackPolicy
 import com.nuvio.tv.playback.core.PlaybackProfileId
 import com.nuvio.tv.playback.core.PlaybackSnapshot
 import com.nuvio.tv.playback.core.PlaybackTrackId
@@ -192,7 +193,27 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
     private var host: CleanLiveHost? = null
     private var attachedSurfaceOwner: FrameLayout? = null
     private var boundProfileId: PlaybackProfileId? = null
+    // Only the replay bar collects this clock. Keep position ticks out of the guide grid.
+    private val replayClock = MutableStateFlow(0L)
+    val replayPositionMs = replayClock.asStateFlow()
+    private var pendingSeekMs: Long? = null
+    private var committedSeekTargetMs: Long? = null
+    private var committedSeekOriginMs: Long = 0L
+    private var committedSeekDispatched: Boolean = false
+    private var seekCommitSeq: Int = 0
+    private var seekSettleJob: Job? = null
     private var activeTarget: LiveChannelTarget? = null
+        set(value) {
+            if (field !== value) {
+                seekSettleJob?.cancel()
+                pendingSeekMs = null
+                committedSeekTargetMs = null
+                committedSeekDispatched = false
+                seekCommitSeq++
+                replayClock.value = 0L
+            }
+            field = value
+        }
     private var sessionProfile = SessionProfile.GUIDE
     private var presentationJob: Job? = null
     private var historyRecordTail: Job? = null
@@ -568,14 +589,78 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
     fun requestPause() = requestCommand { it.pause() }
     fun requestResume() = requestCommand { it.resume() }
     fun requestRetry() = requestCommand { it.retry() }
-    fun requestSeekBy(deltaMs: Long) = requestCommand { currentHost ->
-        val window = activeTarget?.selection?.catchUpWindow ?: return@requestCommand
-        val snapshot = currentHost.snapshot.value
-        if (!snapshot.seekable) return@requestCommand
-        val availableMs = (minOf(System.currentTimeMillis(), window.endEpochMs) - window.startEpochMs)
-            .coerceAtLeast(0L)
-        val endMs = minOf(snapshot.durationMs ?: availableMs, availableMs).coerceAtLeast(0L)
-        currentHost.seekTo((snapshot.positionMs + deltaMs).coerceIn(0L, endMs))
+
+    private fun replaySeekCeilingMs(
+        window: com.nuvio.tv.playback.core.ProviderCatchUpWindow,
+        snapshot: PlaybackSnapshot,
+    ): Long {
+        val duration = snapshot.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        // Landing exactly on the stream's last frame ends the replay; stop a few seconds short.
+        return (
+            minOf(
+                CatchUpPlaybackPolicy.maxSeekMs(window.startEpochMs, window.endEpochMs, System.currentTimeMillis()),
+                duration,
+            ) - REPLAY_END_GUARD_MS
+        ).coerceAtLeast(0L)
+    }
+
+    /** VOD-style preview scrub: move the bar immediately on key DOWN/repeat without seeking yet. */
+    fun requestPreviewSeekBy(deltaMs: Long) {
+        val target = activeTarget ?: return
+        val window = target.selection.catchUpWindow ?: return
+        val source = host ?: return
+        val snapshot = source.snapshot.value
+        if (!snapshot.seekable || target.selection.contentType != ContentType.CATCH_UP) return
+        val ceiling = replaySeekCeilingMs(window, snapshot)
+        val base = pendingSeekMs ?: committedSeekTargetMs ?: snapshot.positionMs
+        // Already past the ceiling: forward has nowhere to go and must never jump backwards.
+        if (deltaMs > 0L && base >= ceiling) return
+        val destination = (base + deltaMs).coerceIn(0L, ceiling)
+        seekSettleJob?.cancel()
+        pendingSeekMs = destination
+        replayClock.value = destination
+    }
+
+    /** VOD-style commit: send one immediate seek on key UP so playback jumps right where the user stopped. */
+    fun requestCommitPreviewSeek() {
+        val requested = pendingSeekMs ?: return
+        val target = activeTarget ?: return
+        val window = target.selection.catchUpWindow ?: return
+        val source = host ?: return
+        val snapshot = source.snapshot.value
+        pendingSeekMs = null
+        if (!snapshot.seekable || target.selection.contentType != ContentType.CATCH_UP) return
+        val destination = requested.coerceIn(0L, replaySeekCeilingMs(window, snapshot))
+        val commitSeq = ++seekCommitSeq
+        committedSeekTargetMs = destination
+        committedSeekOriginMs = snapshot.positionMs
+        committedSeekDispatched = false
+        replayClock.value = destination
+        seekSettleJob?.cancel()
+        requestCommand { current ->
+            val latest = current.snapshot.value
+            if (current === source && activeTarget === target && latest.seekable &&
+                latest.generation == snapshot.generation &&
+                pendingSeekMs == null && seekCommitSeq == commitSeq
+            ) {
+                current.seekTo(destination)
+                committedSeekDispatched = true
+            }
+        }
+        // Hold the preview only until the post-seek snapshot lands (typically <100ms), with a short fallback.
+        seekSettleJob = ownerScope.launch {
+            delay(REPLAY_SEEK_SETTLE_TIMEOUT_MS)
+            if (pendingSeekMs == null && seekCommitSeq == commitSeq) {
+                committedSeekTargetMs = null
+                committedSeekDispatched = false
+                replayClock.value = source.snapshot.value.positionMs
+            }
+        }
+    }
+
+    fun requestSeekBy(deltaMs: Long) {
+        requestPreviewSeekBy(deltaMs)
+        requestCommitPreviewSeek()
     }
 
     fun requestTuneCatchUp(
@@ -802,6 +887,22 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
 
     private fun publishSnapshot(snapshot: PlaybackSnapshot) {
         val target = activeTarget ?: return
+        if (target.selection.contentType == ContentType.CATCH_UP && pendingSeekMs == null) {
+            val committed = committedSeekTargetMs
+            if (committed == null) {
+                replayClock.value = snapshot.positionMs
+            } else if (committedSeekDispatched &&
+                kotlin.math.abs(snapshot.positionMs - committed) <= kotlin.math.abs(snapshot.positionMs - committedSeekOriginMs) &&
+                kotlin.math.abs(snapshot.positionMs - committed) <= REPLAY_SEEK_LANDING_TOLERANCE_MS
+            ) {
+                // The player has landed closer to the requested keyframe than the pre-seek origin;
+                // hand the clock back right away instead of freezing the bar.
+                committedSeekTargetMs = null
+                committedSeekDispatched = false
+                seekSettleJob?.cancel()
+                replayClock.value = snapshot.positionMs
+            }
+        }
         // The guide renders presentation/target only; live position ticks (500ms) embedded in
         // Ready defeated StateFlow equality and recomposed the whole (already main-thread-bound)
         // guide at 2Hz for zero visual change. The published snapshot is tick-stable; rendered-
@@ -1060,5 +1161,8 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
         const val LOG_TAG = "CleanLiveGuide"
         const val INITIAL_CLEAR_RELEASE_BACKOFF_MS = 100L
         const val MAX_CLEAR_RELEASE_BACKOFF_MS = 5_000L
+        const val REPLAY_END_GUARD_MS = 5_000L
+        const val REPLAY_SEEK_LANDING_TOLERANCE_MS = 15_000L
+        const val REPLAY_SEEK_SETTLE_TIMEOUT_MS = 800L
     }
 }

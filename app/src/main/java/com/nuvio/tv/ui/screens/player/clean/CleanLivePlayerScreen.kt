@@ -208,7 +208,8 @@ internal fun CleanLivePlayerScreen(
                     LiveControlsPolicy.KeyAction.OPEN_CHANNEL_LIST,
                     LiveControlsPolicy.KeyAction.OPEN_CHANNEL_MENU,
                     LiveControlsPolicy.KeyAction.SEEK_FORWARD,
-                    LiveControlsPolicy.KeyAction.SEEK_BACKWARD -> showControls()
+                    LiveControlsPolicy.KeyAction.SEEK_BACKWARD,
+                    LiveControlsPolicy.KeyAction.COMMIT_SEEK -> showControls()
                 }
                 true
             },

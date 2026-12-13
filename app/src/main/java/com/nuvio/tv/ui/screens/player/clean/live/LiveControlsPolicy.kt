@@ -34,6 +34,7 @@ internal object LiveControlsPolicy {
         OPEN_CHANNEL_LIST,
         SEEK_FORWARD,
         SEEK_BACKWARD,
+        COMMIT_SEEK,
     }
 
     private val directional = setOf(
@@ -64,12 +65,13 @@ internal object LiveControlsPolicy {
         /** True when a replay/catch-up is playing rather than live TV. */
         isReplay: Boolean = false,
         canSeekReplay: Boolean = false,
+        replayBarFocused: Boolean = false,
     ): KeyAction {
         if (panelOpen) return KeyAction.PASS
         val canSeek = isReplay && canSeekReplay
         if (key in seekForwardKeys || key in seekBackwardKeys) {
             if (!canSeek) return KeyAction.PASS
-            if (!isKeyDown || isRepeat) return KeyAction.CONSUME
+            if (!isKeyDown) return KeyAction.COMMIT_SEEK
             return if (key in seekForwardKeys) KeyAction.SEEK_FORWARD else KeyAction.SEEK_BACKWARD
         }
         val ours = key in directional || key in media || key in channelKeys || key == Key.Menu
@@ -87,6 +89,10 @@ internal object LiveControlsPolicy {
                 else -> KeyAction.ZAP_BACK
             }
         }
+        if (canSeek && replayBarFocused && (key == Key.DirectionLeft || key == Key.DirectionRight)) {
+            if (!isKeyDown) return KeyAction.COMMIT_SEEK
+            return if (key == Key.DirectionRight) KeyAction.SEEK_FORWARD else KeyAction.SEEK_BACKWARD
+        }
         if (key == Key.DirectionLeft && hasLineup && !controlsVisible && !isReplay) {
             return if (isKeyDown && !isRepeat) KeyAction.OPEN_CHANNEL_LIST else KeyAction.CONSUME
         }
@@ -99,7 +105,13 @@ internal object LiveControlsPolicy {
             if (key == Key.Menu) return if (isKeyDown && !isRepeat) KeyAction.OPEN_CHANNEL_MENU else KeyAction.CONSUME
             return KeyAction.PASS_AND_KEEP_ALIVE
         }
-        if (!isKeyDown) return KeyAction.CONSUME
+        if (!isKeyDown) {
+            return if (canSeek && (key == Key.DirectionLeft || key == Key.DirectionRight)) {
+                KeyAction.COMMIT_SEEK
+            } else {
+                KeyAction.CONSUME
+            }
+        }
         return when (key) {
             Key.DirectionUp -> if (isReplay) KeyAction.SHOW_CONTROLS else KeyAction.ZAP_PREVIOUS
             Key.DirectionDown -> if (isReplay) KeyAction.SHOW_CONTROLS else KeyAction.ZAP_NEXT

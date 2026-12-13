@@ -34,10 +34,12 @@ object LiveFreezeFramePolicy {
 
     /** Only capture a picture that is actually moving: never a stalled, recovering or blank surface. */
     fun mayCapture(snapshot: PlaybackSnapshot): Boolean =
-        showsRealVideo(snapshot) && snapshot.isPlaying && !snapshot.isReconnecting
+        showsRealVideo(snapshot) && snapshot.isPlaying && !snapshot.isBuffering && !snapshot.isReconnecting
 
+    // In-place buffering (replay seek or brief network rebuffer) keeps the decoder and surface
+    // intact with the current stream's last frame; never cover it with a stale transition frame.
     private fun showsRealVideo(snapshot: PlaybackSnapshot): Boolean =
-        snapshot.state in VIDEO_STATES && snapshot.progress.renderedVideoFrame && !snapshot.isBuffering
+        snapshot.state in VIDEO_STATES && snapshot.progress.renderedVideoFrame
 
     private val VIDEO_STATES = setOf(PlaybackState.PLAYING, PlaybackState.DEGRADED)
 }

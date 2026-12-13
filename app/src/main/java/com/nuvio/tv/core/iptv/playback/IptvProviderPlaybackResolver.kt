@@ -230,7 +230,14 @@ class IptvProviderPlaybackResolver internal constructor(
         )
         val key = CatchUpSelectionKey(selection)
         val previous = activeCatchUpByAccount[account.id]
-        val step = if (
+        val step = if (context.trigger == ProviderResolutionTrigger.INITIAL) {
+            // A fresh tune or explicit Retry must restart from the top of the ladder (winner-first
+            // / primary dialect), never stay pinned on a dead fallback dialect from a failed attempt.
+            activeCatchUpByAccount.remove(account.id)
+            catchUpWalk.reset(account.id)
+            catchUpWalk.begin(request)
+        } else if (
+            context.trigger != ProviderResolutionTrigger.HANDOFF &&
             context.previousFailure?.dialectAdvanceEligibility ==
             ProviderDialectAdvanceEligibility.TRANSPORT_OR_DEMUX_FAILURE
         ) {
@@ -239,7 +246,8 @@ class IptvProviderPlaybackResolver internal constructor(
             }
             catchUpWalk.onFailure(previous.attempt.token, CatchUpDialectWalk.FailureKind.TRANSPORT)
         } else {
-            // Decoder/render/audio/DRM handoff may remint, but it must keep the same dialect.
+            // Engine handoff (including demux/TLS/decoder fallback) keeps the same dialect so the
+            // alternate engine actually tries the active URL instead of jumping to another URL shape.
             catchUpWalk.begin(request)
         }
         return when (step) {

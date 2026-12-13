@@ -338,11 +338,24 @@ internal class CleanLiveSurfaceCoordinator(
     /** Shows, dims, hides or drops the freeze frame above the surface (never below a new surface). */
     suspend fun presentFreezeFrame(overlay: LiveFreezeFramePolicy.Overlay) = withContext(mainDispatcher) {
         when (overlay) {
-            LiveFreezeFramePolicy.Overlay.HIDDEN -> freezeView?.visibility = View.GONE
+            LiveFreezeFramePolicy.Overlay.HIDDEN -> {
+                // Real video is on screen: drop the outgoing transition frame so a previous
+                // channel's image can never reappear later on buffering, seek, or failure.
+                if (freezeView?.visibility != View.GONE || frozenFrame != null || shownFrame != null) {
+                    freezeView?.visibility = View.GONE
+                    freezeView?.setImageDrawable(null)
+                    if (frozenFrame != null && spareFrame == null) {
+                        spareFrame = frozenFrame
+                    }
+                    frozenFrame = null
+                    shownFrame = null
+                }
+            }
             LiveFreezeFramePolicy.Overlay.CLEARED -> {
                 freezeView?.visibility = View.GONE
                 freezeView?.setImageDrawable(null)
                 frozenFrame = null
+                shownFrame = null
             }
             LiveFreezeFramePolicy.Overlay.FROZEN,
             LiveFreezeFramePolicy.Overlay.DIMMED,
