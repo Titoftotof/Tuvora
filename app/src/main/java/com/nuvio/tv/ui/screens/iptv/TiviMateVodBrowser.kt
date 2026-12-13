@@ -34,9 +34,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Button
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -127,6 +130,8 @@ internal fun TiviMateVodBrowser(
     showAccountHeader: Boolean,
     onOpenAccountPicker: () -> Unit,
     onSelectSortOrder: (VodSortOrder) -> Unit = {},
+    onSearchVod: (String) -> Unit = {},
+    onClearVodSearch: () -> Unit = {},
     onActivate: (XtreamHubItem) -> Unit,
     onFocusVodItem: (XtreamHubItem?, Boolean) -> Unit = { _, _ -> },
     onRetry: () -> Unit,
@@ -142,6 +147,8 @@ internal fun TiviMateVodBrowser(
     categoryListFocusRequester: FocusRequester? = null,
     showInlineSortChip: Boolean = true,
     externalSortFocusRequester: FocusRequester? = null,
+    externalSearchFocusRequester: FocusRequester? = null,
+    searchTriggerToken: Int = 0,
     suppressFocusSideEffects: Boolean = false,
     sidebarRestoreToken: Int = 0,
     onSidebarRestoreHandled: () -> Unit = {},
@@ -164,6 +171,8 @@ internal fun TiviMateVodBrowser(
                 showAccountHeader = showAccountHeader,
                 onOpenAccountPicker = onOpenAccountPicker,
                 onSelectSortOrder = onSelectSortOrder,
+                onSearchVod = onSearchVod,
+                onClearVodSearch = onClearVodSearch,
                 onActivate = onActivate,
                 onFocusVodItem = onFocusVodItem,
                 onLoadCategory = onLoadCategory,
@@ -178,6 +187,8 @@ internal fun TiviMateVodBrowser(
                 categoryListFocusRequester = categoryListFocusRequester,
                 showInlineSortChip = showInlineSortChip,
                 externalSortFocusRequester = externalSortFocusRequester,
+                externalSearchFocusRequester = externalSearchFocusRequester,
+                searchTriggerToken = searchTriggerToken,
                 suppressFocusSideEffects = suppressFocusSideEffects,
                 sidebarRestoreToken = sidebarRestoreToken,
                 onSidebarRestoreHandled = onSidebarRestoreHandled,
@@ -194,6 +205,8 @@ private fun TiviMateVodBrowserContent(
     showAccountHeader: Boolean,
     onOpenAccountPicker: () -> Unit,
     onSelectSortOrder: (VodSortOrder) -> Unit,
+    onSearchVod: (String) -> Unit,
+    onClearVodSearch: () -> Unit,
     onActivate: (XtreamHubItem) -> Unit,
     onFocusVodItem: (XtreamHubItem?, Boolean) -> Unit,
     onLoadCategory: (String) -> Unit,
@@ -208,21 +221,36 @@ private fun TiviMateVodBrowserContent(
     categoryListFocusRequester: FocusRequester?,
     showInlineSortChip: Boolean,
     externalSortFocusRequester: FocusRequester?,
+    externalSearchFocusRequester: FocusRequester?,
+    searchTriggerToken: Int,
     suppressFocusSideEffects: Boolean,
     sidebarRestoreToken: Int,
     onSidebarRestoreHandled: () -> Unit,
 ) {
-    val categories = uiState.categories
-    var selectedCategoryId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
-        mutableStateOf(categories.firstOrNull()?.id)
+    val searchCategoryId = XtreamHubViewModel.VOD_SEARCH_CATEGORY_ID
+    val isSeriesSection = uiState.section == XtreamSection.SERIES
+    val searchRowLabel = if (uiState.vodSearchQuery.isNotBlank()) {
+        stringResource(R.string.iptv_guide_search_query, uiState.vodSearchQuery)
+    } else {
+        stringResource(if (isSeriesSection) R.string.iptv_vod_search_series else R.string.iptv_vod_search_movies)
     }
-    LaunchedEffect(categories) {
-        if (selectedCategoryId == null || categories.none { it.id == selectedCategoryId }) {
-            selectedCategoryId = categories.firstOrNull()?.id
+    val realCategories = uiState.categories
+    val categories = remember(realCategories, searchRowLabel) {
+        listOf(com.nuvio.tv.core.iptv.XtreamCategory(searchCategoryId, searchRowLabel)) + realCategories
+    }
+    var selectedCategoryId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+        mutableStateOf(realCategories.firstOrNull()?.id)
+    }
+    LaunchedEffect(realCategories) {
+        if (selectedCategoryId == null ||
+            (selectedCategoryId != searchCategoryId && realCategories.none { it.id == selectedCategoryId })
+        ) {
+            selectedCategoryId = realCategories.firstOrNull()?.id
         }
     }
 
-    val activeCategoryId = selectedCategoryId ?: categories.firstOrNull()?.id
+    val activeCategoryId = selectedCategoryId ?: realCategories.firstOrNull()?.id
+    val isSearchSelected = activeCategoryId == searchCategoryId
     val activeCategory = remember(categories, activeCategoryId) {
         categories.firstOrNull { it.id == activeCategoryId }
     }
@@ -240,32 +268,59 @@ private fun TiviMateVodBrowserContent(
         uiState.catalogueGeneration,
     ) {
         val id = activeCategoryId ?: return@LaunchedEffect
+        if (id == searchCategoryId) return@LaunchedEffect
         val alreadyLoaded = uiState.itemsByCategory.containsKey(id)
         val isInitialLoad = uiState.itemsByCategory.isEmpty()
         if (!alreadyLoaded && !isInitialLoad) delay(90L)
         onLoadCategory(id)
         delay(250L)
-        for (offset in 1..VOD_PREFETCH_LOOKAHEAD) {
-            val next = categories.getOrNull(activeCategoryIndex + offset) ?: break
-            onPrefetchCategory(next.id)
+        val realIdx = realCategories.indexOfFirst { it.id == id }
+        if (realIdx >= 0) {
+            for (offset in 1..VOD_PREFETCH_LOOKAHEAD) {
+                val next = realCategories.getOrNull(realIdx + offset) ?: break
+                onPrefetchCategory(next.id)
+            }
         }
     }
 
-    val rawItems = activeCategoryId?.let { uiState.itemsByCategory[it] }.orEmpty()
+    val rawItems = if (isSearchSelected) {
+        uiState.vodSearchResults
+    } else {
+        activeCategoryId?.let { uiState.itemsByCategory[it] }.orEmpty()
+    }
     val items = remember(rawItems) { rawItems.distinctBy { it.cardId } }
-    val hasMore = activeCategoryId?.let { uiState.hasMoreByCategory[it] == true } == true
-    val loaded = activeCategoryId != null && uiState.itemsByCategory.containsKey(activeCategoryId)
-    val rowStatus = rememberEffectiveLoadStatus(
-        activeCategoryId?.let { uiState.rowLoads[it] } ?: LoadStatus.Idle,
-    )
+    val hasMore = !isSearchSelected && activeCategoryId?.let { uiState.hasMoreByCategory[it] == true } == true
+    val searchLoadStatus = rememberEffectiveLoadStatus(uiState.vodSearchLoad)
+    val loaded = if (isSearchSelected) {
+        uiState.vodSearchQuery.isBlank() ||
+            searchLoadStatus is LoadStatus.Loaded ||
+            searchLoadStatus is LoadStatus.Empty
+    } else {
+        activeCategoryId != null && uiState.itemsByCategory.containsKey(activeCategoryId)
+    }
+    val rowStatus = if (isSearchSelected) {
+        searchLoadStatus
+    } else {
+        rememberEffectiveLoadStatus(
+            activeCategoryId?.let { uiState.rowLoads[it] } ?: LoadStatus.Idle,
+        )
+    }
 
     // Single stable state instances (not keyed on section/account) so remembered focus lambdas
     // like exitGridToCategories / enterGrid never mutate a stale MutableState after switching tabs.
     var inGrid by remember { mutableStateOf(returnCardId != null) }
     var showSortDialog by remember { mutableStateOf(false) }
+    var showSearchDialog by remember { mutableStateOf(false) }
     var pendingCategoryFocus by remember { mutableStateOf(autoFocusCategories && returnCardId == null) }
     var pendingGridFocus by remember { mutableStateOf(false) }
     var pendingSortButtonFocus by remember { mutableStateOf(false) }
+    var pendingSearchButtonFocus by remember { mutableStateOf(false) }
+    var lastHandledSearchTriggerToken by remember { mutableIntStateOf(searchTriggerToken) }
+    LaunchedEffect(searchTriggerToken) {
+        if (searchTriggerToken == lastHandledSearchTriggerToken) return@LaunchedEffect
+        lastHandledSearchTriggerToken = searchTriggerToken
+        showSearchDialog = true
+    }
     var lastScopeKey by remember { mutableStateOf(uiState.selectedAccountId to uiState.section) }
     LaunchedEffect(uiState.selectedAccountId, uiState.section) {
         val scopeKey = uiState.selectedAccountId to uiState.section
@@ -299,6 +354,7 @@ private fun TiviMateVodBrowserContent(
     val firstGridItemFocus = remember { FocusRequester() }
     val focusedCardFocus = remember { FocusRequester() }
     val returnCardFocus = remember { FocusRequester() }
+    val searchButtonFocus = remember { FocusRequester() }
     val sortButtonFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
 
@@ -370,6 +426,18 @@ private fun TiviMateVodBrowserContent(
         withFrameNanos { }
         if (sortButtonFocus.requestFocusOrFalse()) {
             pendingSortButtonFocus = false
+        }
+    }
+
+    LaunchedEffect(pendingSearchButtonFocus, showSearchDialog) {
+        if (!pendingSearchButtonFocus || showSearchDialog) return@LaunchedEffect
+        withFrameNanos { }
+        val target = if (showInlineSortChip) searchButtonFocus else externalSearchFocusRequester
+        if (target?.requestFocusOrFalse() == true) {
+            pendingSearchButtonFocus = false
+        } else {
+            pendingSearchButtonFocus = false
+            pendingCategoryFocus = true
         }
     }
 
@@ -516,11 +584,13 @@ private fun TiviMateVodBrowserContent(
                         val requester = remember(category.id) {
                             categoryFocusRequesters.getOrPut(category.id) { FocusRequester() }
                         }
+                        val isSearchRow = category.id == searchCategoryId
                         VodCategoryRow(
                             label = category.name,
                             selected = category.id == activeCategoryId,
                             focusRequester = requester,
                             upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
+                            leadingIcon = if (isSearchRow) Icons.Default.Search else null,
                             onFocused = {
                                 if (returnCardId == null &&
                                     !suppressFocusSideEffects &&
@@ -532,14 +602,27 @@ private fun TiviMateVodBrowserContent(
                                     selectedCategoryId = category.id
                                 }
                             },
+                            onClick = if (isSearchRow) {
+                                {
+                                    selectedCategoryId = searchCategoryId
+                                    showSearchDialog = true
+                                }
+                            } else {
+                                null
+                            },
                             onEnterGrid = {
-                                val switchingCategory = selectedCategoryId != category.id
-                                selectedCategoryId = category.id
-                                if (switchingCategory) {
-                                    pendingCategoryFocus = false
-                                    pendingGridFocus = true
+                                if (isSearchRow && (uiState.vodSearchQuery.isBlank() || items.isEmpty())) {
+                                    selectedCategoryId = searchCategoryId
+                                    showSearchDialog = true
                                 } else {
-                                    enterGrid()
+                                    val switchingCategory = selectedCategoryId != category.id
+                                    selectedCategoryId = category.id
+                                    if (switchingCategory) {
+                                        pendingCategoryFocus = false
+                                        pendingGridFocus = true
+                                    } else {
+                                        enterGrid()
+                                    }
                                 }
                             },
                         )
@@ -565,18 +648,21 @@ private fun TiviMateVodBrowserContent(
                 items = items,
                 focusedIndexState = focusedItemIndexState,
                 heroPreviewFlow = heroPreviewFlow,
-                isSeriesSection = uiState.section == XtreamSection.SERIES,
+                isSeriesSection = isSeriesSection,
                 categoryName = activeCategory?.name.orEmpty(),
                 showImdbRatings = uiState.showImdbRatings,
                 mdbListShowOnHero = uiState.mdbListShowOnHero,
                 mdbListRatingOrder = uiState.mdbListRatingOrder,
                 sortOrder = uiState.vodSortOrder,
-                showSortChip = showInlineSortChip,
+                searchQuery = uiState.vodSearchQuery,
+                showInlineActions = showInlineSortChip,
+                searchButtonFocusRequester = searchButtonFocus,
                 sortButtonFocusRequester = sortButtonFocus,
-                sortUpFocusRequester = topUpFocusRequester,
+                topUpFocusRequester = topUpFocusRequester,
+                onOpenSearch = { showSearchDialog = true },
                 onOpenSortPicker = { showSortDialog = true },
-                onSortMoveDown = enterGrid,
-                onSortMoveLeft = exitGridToCategories,
+                onActionMoveDown = enterGrid,
+                onActionMoveLeft = exitGridToCategories,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(heroHeight),
@@ -605,7 +691,13 @@ private fun TiviMateVodBrowserContent(
                     !loaded && rowStatus is LoadStatus.Failed -> {
                         VodFailedCategoryBox(
                             focusRequester = retryFocus,
-                            onRetry = { activeCategoryId?.let(onRetryCategory) },
+                            onRetry = {
+                                if (isSearchSelected && uiState.vodSearchQuery.isNotBlank()) {
+                                    onSearchVod(uiState.vodSearchQuery)
+                                } else {
+                                    activeCategoryId?.let(onRetryCategory)
+                                }
+                            },
                             onLeft = exitGridToCategories,
                         )
                     }
@@ -614,8 +706,20 @@ private fun TiviMateVodBrowserContent(
                     }
                     items.isEmpty() -> {
                         EmptyScreenState(
-                            title = stringResource(R.string.iptv_hub_empty_title),
-                            subtitle = stringResource(R.string.iptv_hub_empty_subtitle),
+                            title = if (isSearchSelected) {
+                                if (uiState.vodSearchQuery.isBlank()) {
+                                    stringResource(if (isSeriesSection) R.string.iptv_vod_search_series else R.string.iptv_vod_search_movies)
+                                } else {
+                                    stringResource(R.string.iptv_vod_search_no_match, uiState.vodSearchQuery)
+                                }
+                            } else {
+                                stringResource(R.string.iptv_hub_empty_title)
+                            },
+                            subtitle = if (isSearchSelected) {
+                                stringResource(R.string.iptv_vod_search_hint)
+                            } else {
+                                stringResource(R.string.iptv_hub_empty_subtitle)
+                            },
                             height = 240.dp,
                         )
                     }
@@ -656,8 +760,9 @@ private fun TiviMateVodBrowserContent(
                                 }
                                 val rowZeroUpTarget = when {
                                     index >= columns -> null
-                                    showInlineSortChip -> sortButtonFocus
-                                    externalSortFocusRequester != null && index >= (columns - 2).coerceAtLeast(1) -> externalSortFocusRequester
+                                    showInlineSortChip -> if (index >= (columns - 2).coerceAtLeast(1)) sortButtonFocus else searchButtonFocus
+                                    externalSortFocusRequester != null && index >= (columns - 1).coerceAtLeast(1) -> externalSortFocusRequester
+                                    externalSearchFocusRequester != null && index >= (columns - 3).coerceAtLeast(1) -> externalSearchFocusRequester
                                     else -> topUpFocusRequester
                                 }
                                 TiviMateVodPosterCard(
@@ -685,6 +790,49 @@ private fun TiviMateVodBrowserContent(
                 }
             }
         }
+    }
+
+    if (showSearchDialog) {
+        VodSearchDialog(
+            isSeriesSection = isSeriesSection,
+            initialQuery = uiState.vodSearchQuery,
+            onSearch = { q ->
+                showSearchDialog = false
+                val trimmed = q.trim()
+                if (trimmed.isBlank()) {
+                    onClearVodSearch()
+                    if (selectedCategoryId == searchCategoryId) {
+                        selectedCategoryId = realCategories.firstOrNull()?.id
+                    }
+                    inGrid = false
+                    pendingCategoryFocus = true
+                } else {
+                    selectedCategoryId = searchCategoryId
+                    focusedCardId = null
+                    focusedItemIndexState.intValue = 0
+                    onSearchVod(trimmed)
+                    pendingCategoryFocus = false
+                    pendingGridFocus = true
+                }
+            },
+            onClear = {
+                showSearchDialog = false
+                onClearVodSearch()
+                if (selectedCategoryId == searchCategoryId) {
+                    selectedCategoryId = realCategories.firstOrNull()?.id
+                }
+                inGrid = false
+                pendingCategoryFocus = true
+            },
+            onDismiss = {
+                showSearchDialog = false
+                if (inGrid) {
+                    pendingSearchButtonFocus = true
+                } else {
+                    pendingCategoryFocus = true
+                }
+            },
+        )
     }
 
     if (showSortDialog) {
@@ -753,14 +901,21 @@ private fun VodCategoryRow(
     selected: Boolean,
     focusRequester: FocusRequester,
     upFocusRequester: FocusRequester?,
+    leadingIcon: ImageVector? = null,
     onFocused: () -> Unit,
+    onClick: (() -> Unit)? = null,
     onEnterGrid: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val latestOnFocused by rememberUpdatedState(onFocused)
     val latestOnEnterGrid by rememberUpdatedState(onEnterGrid)
     LaunchedEffect(focused) { if (focused) latestOnFocused() }
-    Box(
+    val contentColor = when {
+        focused -> TiviMateStyle.FocusContent
+        selected -> TiviMateStyle.TextPrimary
+        else -> TiviMateStyle.TextSecondary
+    }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
@@ -787,20 +942,25 @@ private fun VodCategoryRow(
                     false
                 }
             }
-            .clickable { latestOnEnterGrid() }
+            .clickable { (onClick ?: latestOnEnterGrid)() }
             .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+                modifier = Modifier.size(15.dp),
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             fontSize = 13.sp,
             fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = when {
-                focused -> TiviMateStyle.FocusContent
-                selected -> TiviMateStyle.TextPrimary
-                else -> TiviMateStyle.TextSecondary
-            },
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -811,7 +971,7 @@ private fun VodCategoryRow(
  * Home-screen-parity hero banner for IPTV Movies & Series:
  *  - Seamless top-right backdrop using the exact Home-screen horizontal + bottom gradient fade into
  *    the background, proportioned to 16:9 (reduced width) so the full scene stays recognizable.
- *  - Compact top-right Sort selector chip overlaid on the top-right corner.
+ *  - Compact top-right Search & Sort chips overlaid on the top-right corner in split-sidebar mode.
  *  - Left info column: TMDB logo (or crisp title fallback), primary metadata (Type • Genre • Runtime • Year),
  *    secondary badges (Age rating | Status pill, Language, IMDb / MDBList ratings), and 3-line synopsis.
  */
@@ -826,12 +986,15 @@ private fun VodHeroBanner(
     mdbListShowOnHero: Boolean,
     mdbListRatingOrder: List<String>,
     sortOrder: VodSortOrder,
-    showSortChip: Boolean,
+    searchQuery: String,
+    showInlineActions: Boolean,
+    searchButtonFocusRequester: FocusRequester,
     sortButtonFocusRequester: FocusRequester,
-    sortUpFocusRequester: FocusRequester?,
+    topUpFocusRequester: FocusRequester?,
+    onOpenSearch: () -> Unit,
     onOpenSortPicker: () -> Unit,
-    onSortMoveDown: () -> Unit,
-    onSortMoveLeft: () -> Unit,
+    onActionMoveDown: () -> Unit,
+    onActionMoveLeft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1196,21 +1359,115 @@ private fun VodHeroBanner(
             }
         }
 
-        // Top-right Sort selector chip overlaid on the hero only in split-sidebar mode
-        // (unified IPTV header hosts the sort chip next to the playlist picker instead).
-        if (showSortChip) {
-            VodSortChip(
-                sortOrder = sortOrder,
-                focusRequester = sortButtonFocusRequester,
-                upFocusRequester = sortUpFocusRequester,
-                onMoveDown = onSortMoveDown,
-                onMoveLeft = onSortMoveLeft,
-                onClick = onOpenSortPicker,
+        // Top-right Search & Sort chips overlaid on the hero only in split-sidebar mode
+        // (unified IPTV header hosts them next to the playlist picker instead).
+        if (showInlineActions) {
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 10.dp, end = horizontalPadding),
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                VodSearchChip(
+                    query = searchQuery,
+                    focusRequester = searchButtonFocusRequester,
+                    upFocusRequester = topUpFocusRequester,
+                    rightFocusRequester = sortButtonFocusRequester,
+                    onMoveDown = onActionMoveDown,
+                    onMoveLeft = onActionMoveLeft,
+                    onClick = onOpenSearch,
+                )
+                VodSortChip(
+                    sortOrder = sortOrder,
+                    focusRequester = sortButtonFocusRequester,
+                    upFocusRequester = topUpFocusRequester,
+                    leftFocusRequester = searchButtonFocusRequester,
+                    onMoveDown = onActionMoveDown,
+                    onMoveLeft = { runCatching { searchButtonFocusRequester.requestFocus() } },
+                    onClick = onOpenSortPicker,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun VodSearchChip(
+    query: String,
+    focusRequester: FocusRequester,
+    upFocusRequester: FocusRequester?,
+    rightFocusRequester: FocusRequester?,
+    onMoveDown: () -> Unit,
+    onMoveLeft: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val latestOnMoveDown by rememberUpdatedState(onMoveDown)
+    val latestOnMoveLeft by rememberUpdatedState(onMoveLeft)
+    val hasQuery = query.isNotBlank()
+    val label = if (hasQuery) query else stringResource(R.string.nav_search)
+
+    Row(
+        modifier = modifier
+            .height(30.dp)
+            .clip(TiviMateStyle.ShapeSm)
+            .background(
+                when {
+                    focused -> TiviMateStyle.FocusSurface
+                    hasQuery -> TiviMateStyle.SelectedSurface
+                    else -> TiviMateStyle.Background.copy(alpha = 0.72f)
+                },
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    focused -> TiviMateStyle.FocusSurface
+                    hasQuery -> TiviMateStyle.Accent.copy(alpha = 0.65f)
+                    else -> Color.White.copy(alpha = 0.20f)
+                },
+                shape = TiviMateStyle.ShapeSm,
+            )
+            .focusRequester(focusRequester)
+            .focusProperties {
+                if (upFocusRequester != null) up = upFocusRequester
+                if (rightFocusRequester != null) right = rightFocusRequester
+            }
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                when (event.key) {
+                    Key.DirectionDown -> {
+                        if (event.type == KeyEventType.KeyDown) latestOnMoveDown()
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        if (event.type == KeyEventType.KeyDown) latestOnMoveLeft()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = null,
+            tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 140.dp),
+        )
     }
 }
 
@@ -1219,6 +1476,7 @@ private fun VodSortChip(
     sortOrder: VodSortOrder,
     focusRequester: FocusRequester,
     upFocusRequester: FocusRequester?,
+    leftFocusRequester: FocusRequester? = null,
     onMoveDown: () -> Unit,
     onMoveLeft: () -> Unit,
     onClick: () -> Unit,
@@ -1240,11 +1498,10 @@ private fun VodSortChip(
                 shape = TiviMateStyle.ShapeSm,
             )
             .focusRequester(focusRequester)
-            .then(
-                upFocusRequester?.let { req ->
-                    Modifier.focusProperties { up = req }
-                } ?: Modifier,
-            )
+            .focusProperties {
+                if (upFocusRequester != null) up = upFocusRequester
+                if (leftFocusRequester != null) left = leftFocusRequester
+            }
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 when (event.key) {
@@ -1283,6 +1540,62 @@ private fun VodSortChip(
             tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.TextSecondary,
             modifier = Modifier.size(16.dp),
         )
+    }
+}
+
+@Composable
+internal fun VodSearchDialog(
+    isSeriesSection: Boolean,
+    initialQuery: String,
+    onSearch: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(initialQuery) }
+    val fieldFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { fieldFocus.requestFocus() } }
+    NuvioDialog(
+        onDismiss = onDismiss,
+        title = stringResource(if (isSeriesSection) R.string.iptv_vod_search_series else R.string.iptv_vod_search_movies),
+        subtitle = stringResource(
+            if (isSeriesSection) R.string.iptv_vod_search_description_series
+            else R.string.iptv_vod_search_description_movies,
+        ),
+        width = 520.dp,
+    ) {
+        androidx.compose.material3.OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(fieldFocus),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                autoCorrectEnabled = false,
+            ),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onSearch(text) }),
+            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                focusedContainerColor = NuvioTheme.colors.BackgroundCard,
+                unfocusedContainerColor = NuvioTheme.colors.BackgroundCard,
+                focusedIndicatorColor = NuvioTheme.colors.FocusRing,
+                unfocusedIndicatorColor = NuvioTheme.colors.Border,
+                focusedTextColor = NuvioTheme.colors.TextPrimary,
+                unfocusedTextColor = NuvioTheme.colors.TextPrimary,
+                cursorColor = NuvioTheme.colors.FocusRing,
+            ),
+        )
+        Button(onClick = { onSearch(text) }, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.iptv_guide_search_action))
+        }
+        if (initialQuery.isNotBlank()) {
+            Button(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.iptv_vod_search_clear))
+            }
+        }
+        Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.action_cancel))
+        }
     }
 }
 

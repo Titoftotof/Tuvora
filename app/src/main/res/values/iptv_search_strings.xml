@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="iptv_vod_search_movies">Search movies</string>
+    <string name="iptv_vod_search_series">Search series</string>
+    <string name="iptv_vod_search_description_movies">Type part of a movie title.</string>
+    <string name="iptv_vod_search_description_series">Type part of a series title.</string>
+    <string name="iptv_vod_search_hint">Press OK on Search to type a title</string>
+    <string name="iptv_vod_search_no_match">No results match “%1$s”</string>
+    <string name="iptv_vod_search_clear">Clear search</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iptv_vod_search_movies">Rechercher des films</string>
+    <string name="iptv_vod_search_series">Rechercher des séries</string>
+    <string name="iptv_vod_search_description_movies">Saisissez une partie du titre d’un film.</string>
+    <string name="iptv_vod_search_description_series">Saisissez une partie du titre d’une série.</string>
+    <string name="iptv_vod_search_hint">Appuyez sur OK sur Rechercher pour saisir un titre</string>
+    <string name="iptv_vod_search_no_match">Aucun résultat ne correspond à « %1$s »</string>
+    <string name="iptv_vod_search_clear">Effacer la recherche</string>
+</resources>

@@ -137,6 +137,10 @@ data class XtreamHubUiState(
     val showImdbRatings: Boolean = true,
     /** Active sort order for Movies & Series grids (default: newest added in playlist). */
     val vodSortOrder: VodSortOrder = VodSortOrder.RECENTLY_ADDED,
+    /** Active in-section search query for IPTV Movies & Series (blank = no search). */
+    val vodSearchQuery: String = "",
+    val vodSearchResults: List<XtreamHubItem> = emptyList(),
+    val vodSearchLoad: LoadStatus = LoadStatus.Idle,
     /** Mirrors Home's MDBList hero toggle & provider ordering. */
     val mdbListShowOnHero: Boolean = false,
     val mdbListRatingOrder: List<String> = MDBListSettings.DEFAULT_RATING_ORDER,
@@ -273,6 +277,7 @@ class XtreamHubViewModel @Inject constructor(
     @Volatile
     private var focusedHeroCardId: String? = null
     private var focusedHeroJob: Job? = null
+    private var vodSearchJob: Job? = null
     private val heroPreviewCache = object : LinkedHashMap<String, VodHeroPreview>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VodHeroPreview>): Boolean =
             size > MAX_CACHED_HERO_PREVIEWS
@@ -412,8 +417,21 @@ class XtreamHubViewModel @Inject constructor(
         com.nuvio.tv.core.iptv.stalker.StalkerPlaybackTraffic.onProviderSwitched()
         posterEnricher.onProviderSwitched(accountId)
         val section = fixedSection ?: coerceSection(_uiState.value.section, _uiState.value.accounts.firstOrNull { it.id == accountId })
+        vodSearchJob?.cancel()
+        vodSearchJob = null
         clearFocusedHero()
-        _uiState.update { it.copy(selectedAccountId = accountId, section = section, categories = emptyList(), itemsByCategory = emptyMap(), rowLoads = emptyMap()) }
+        _uiState.update {
+            it.copy(
+                selectedAccountId = accountId,
+                section = section,
+                categories = emptyList(),
+                itemsByCategory = emptyMap(),
+                rowLoads = emptyMap(),
+                vodSearchQuery = "",
+                vodSearchResults = emptyList(),
+                vodSearchLoad = LoadStatus.Idle,
+            )
+        }
         if (persist) rememberSelection()
         loadCategories()
     }
@@ -444,18 +462,26 @@ class XtreamHubViewModel @Inject constructor(
         } else {
             emptyMap()
         }
+        val sortedSearchResults = if (current.vodSearchResults.size > 1) {
+            sortVodItems(current.vodSearchResults, order)
+        } else {
+            current.vodSearchResults
+        }
         _uiState.update {
             it.copy(
                 vodSortOrder = order,
                 itemsByCategory = cachedItems,
                 hasMoreByCategory = cachedHasMore,
                 rowLoads = cachedItems.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
+                vodSearchResults = sortedSearchResults,
             )
         }
     }
 
     fun selectSection(section: XtreamSection) {
         if (fixedSection != null || section == _uiState.value.section) return
+        vodSearchJob?.cancel()
+        vodSearchJob = null
         clearFocusedHero()
         val acc = _uiState.value.selectedAccount
         val sortOrder = effectiveSortOrder(section)
@@ -473,15 +499,301 @@ class XtreamHubViewModel @Inject constructor(
                     hasMoreByCategory = hasMore,
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
+                    vodSearchQuery = "",
+                    vodSearchResults = emptyList(),
+                    vodSearchLoad = LoadStatus.Idle,
                     error = null,
                 )
             }
             rememberSelection()
             return
         }
-        _uiState.update { it.copy(section = section, categories = emptyList(), itemsByCategory = emptyMap(), hasMoreByCategory = emptyMap(), rowLoads = emptyMap()) }
+        _uiState.update {
+            it.copy(
+                section = section,
+                categories = emptyList(),
+                itemsByCategory = emptyMap(),
+                hasMoreByCategory = emptyMap(),
+                rowLoads = emptyMap(),
+                vodSearchQuery = "",
+                vodSearchResults = emptyList(),
+                vodSearchLoad = LoadStatus.Idle,
+            )
+        }
         rememberSelection()
         loadCategories()
+    }
+
+    /** Clears the active IPTV Movies/Series search query and results. */
+    fun clearVodSearch() {
+        vodSearchJob?.cancel()
+        vodSearchJob = null
+        _uiState.update {
+            it.copy(
+                vodSearchQuery = "",
+                vodSearchResults = emptyList(),
+                vodSearchLoad = LoadStatus.Idle,
+            )
+        }
+    }
+
+    /** Searches Movies or Series within the active IPTV playlist (Xtream, M3U, or Stalker). */
+    fun searchVod(query: String) {
+        val trimmed = query.trim()
+        val current = _uiState.value
+        val acc = current.selectedAccount ?: return
+        val section = current.section
+        if (section == XtreamSection.LIVE) return
+        if (trimmed.isBlank()) {
+            clearVodSearch()
+            return
+        }
+        vodSearchJob?.cancel()
+        val epoch = catalogEpoch(acc.id)
+        _uiState.update {
+            it.copy(
+                vodSearchQuery = trimmed,
+                vodSearchResults = emptyList(),
+                vodSearchLoad = BoundedLoad.begin(LoadSurface.HUB_ROW),
+            )
+        }
+        vodSearchJob = viewModelScope.launch(Dispatchers.IO) {
+            val outcome = BoundedLoad.run(
+                surface = LoadSurface.HUB_ROW,
+                isEmpty = { it.isEmpty() },
+                report = mapOf("source_type" to acc.sourceType, "section" to "${section.name.lowercase()}_search"),
+            ) {
+                executeVodSearch(acc, section, trimmed)
+            }
+            if (catalogEpoch(acc.id) != epoch || !isCurrent(acc.id, section)) return@launch
+            val found = outcome.valueOrNull()
+            if (found != null) {
+                _uiState.update {
+                    it.copy(
+                        vodSearchResults = found,
+                        vodSearchLoad = if (found.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        vodSearchResults = emptyList(),
+                        vodSearchLoad = outcome.status,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun executeVodSearch(
+        acc: XtreamAccount,
+        section: XtreamSection,
+        query: String,
+    ): List<XtreamHubItem> {
+        val rawItems: List<XtreamHubItem> = when {
+            acc.isXtream() -> {
+                val kind = section.matchKind
+                if (matchIndex.builtAt(acc.id, kind) == null) {
+                    kotlinx.coroutines.withTimeoutOrNull(VOD_SEARCH_INDEX_WAIT_MS) {
+                        resolver.ensureIndexed(acc, kind)
+                    }
+                }
+                val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
+                if (matchIndex.builtAt(acc.id, kind) != null) {
+                    val scanLimit = com.nuvio.tv.core.iptv.match.IptvSourceCategoryPolicy.scanLimit(
+                        acc, section.typeKey, VOD_SEARCH_LIMIT,
+                    )
+                    val direct = matchIndex.searchByName(acc.id, kind, query, scanLimit)
+                    val longestToken = query.split(Regex("\\s+")).maxByOrNull { it.length }
+                    val candidates = if (direct.size < VOD_SEARCH_LIMIT && !longestToken.isNullOrBlank() && longestToken != query) {
+                        (direct + matchIndex.searchByName(acc.id, kind, longestToken, scanLimit)).distinctBy { it.sid }
+                    } else {
+                        direct
+                    }
+                    val allowed = candidates.filter { row ->
+                        acc.allowsCategory(section.typeKey, row.categoryId) &&
+                            com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.matches(query, row.name)
+                    }
+                    val ranked = com.nuvio.tv.core.iptv.IptvChannelSearchPolicy
+                        .search(allowed, query) { it.name }
+                        .take(VOD_SEARCH_LIMIT)
+                    ranked.filter { it.poster == null }.map { it.sid }
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { posterEnricher.enqueue(acc, kind, it, prioritize = true) }
+                    ranked.map { r ->
+                        if (section == XtreamSection.MOVIES) {
+                            val id = XtreamItemRegistry.vodId(acc.id, r.sid)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.MOVIE, name = r.name, poster = r.poster,
+                                    streamUrl = client.buildStreamUrl(acc, "movie", r.sid, r.ext ?: "mp4"),
+                                    accountId = acc.id, streamId = r.sid,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                                imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                            )
+                        } else {
+                            val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.SERIES, name = r.name, poster = r.poster,
+                                    streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                                    accountId = acc.id, streamId = r.sid,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                                detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                            )
+                        }
+                    }
+                } else if (section == XtreamSection.MOVIES) {
+                    fun parseRating(raw: String?): Float? =
+                        raw?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
+                    val all = client.vodMovies(acc, null).getOrThrow()
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_MOVIES, it.categoryId) }
+                    com.nuvio.tv.core.iptv.IptvChannelSearchPolicy
+                        .search(all.filter { com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.matches(query, it.name) }, query) { it.name }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { m ->
+                            val id = XtreamItemRegistry.vodId(acc.id, m.streamId)
+                            val rating = parseRating(m.rating)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,
+                                    imdbRating = rating, streamUrl = m.streamUrl,
+                                    accountId = acc.id, streamId = m.streamId,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
+                                imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                            )
+                        }
+                } else {
+                    fun parseRating(raw: String?): Float? =
+                        raw?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
+                    val all = client.series(acc, null).getOrThrow()
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_SERIES, it.categoryId) }
+                    com.nuvio.tv.core.iptv.IptvChannelSearchPolicy
+                        .search(all.filter { com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.matches(query, it.name) }, query) { it.name }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { s ->
+                            val id = XtreamItemRegistry.seriesId(acc.id, s.seriesId)
+                            val rating = parseRating(s.rating)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.SERIES, name = s.name, poster = s.poster,
+                                    description = s.plot, imdbRating = rating,
+                                    streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                                    accountId = acc.id, streamId = s.seriesId,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
+                                detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                            )
+                        }
+                }
+            }
+            acc.isM3UBacked() -> {
+                kotlinx.coroutines.withTimeoutOrNull(VOD_SEARCH_INDEX_WAIT_MS) {
+                    clientFactory.m3u().ensureIngested(acc)
+                }
+                val scanLimit = com.nuvio.tv.core.iptv.match.IptvSourceCategoryPolicy.scanLimit(
+                    acc, section.typeKey, VOD_SEARCH_LIMIT,
+                )
+                val probe = query.split(Regex("\\s+")).maxByOrNull { it.length } ?: query
+                if (section == XtreamSection.MOVIES) {
+                    val rows = contentDb.searchVod(acc.id, probe, scanLimit)
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_MOVIES, it.categoryId) && com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.matches(query, it.name) }
+                    com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.search(rows, query) { it.name }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { r ->
+                            val id = XtreamItemRegistry.vodId(acc.id, r.sid)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.MOVIE, name = r.name, poster = r.logo,
+                                    streamUrl = r.url, accountId = acc.id, streamId = r.sid,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null,
+                                year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
+                            )
+                        }
+                } else {
+                    val rows = contentDb.searchSeries(acc.id, probe, scanLimit)
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_SERIES, it.categoryId) && com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.matches(query, it.name) }
+                    com.nuvio.tv.core.iptv.IptvChannelSearchPolicy.search(rows, query) { it.name }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { r ->
+                            val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.SERIES, name = r.name, poster = r.logo,
+                                    streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                                    accountId = acc.id, streamId = r.sid,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null,
+                                detailType = "series",
+                                year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
+                            )
+                        }
+                }
+            }
+            acc.sourceType == XtreamAccount.SOURCE_STALKER -> {
+                fun parseRating(raw: String?): Float? =
+                    raw?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f && it <= 10f }
+                if (section == XtreamSection.MOVIES) {
+                    clientFactory.stalker().searchMovies(acc, query)
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_MOVIES, it.categoryId) }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { m ->
+                            val id = XtreamItemRegistry.vodId(acc.id, m.streamId)
+                            val rating = parseRating(m.rating)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,
+                                    imdbRating = rating, streamUrl = m.streamUrl,
+                                    accountId = acc.id, streamId = m.streamId,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
+                                imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                            )
+                        }
+                } else {
+                    clientFactory.stalker().searchSeries(acc, query)
+                        .filter { acc.allowsCategory(XtreamAccount.TYPE_SERIES, it.categoryId) }
+                        .take(VOD_SEARCH_LIMIT)
+                        .map { s ->
+                            val id = XtreamItemRegistry.seriesId(acc.id, s.seriesId)
+                            val rating = parseRating(s.rating)
+                            registry.register(
+                                XtreamResolvedItem(
+                                    id = id, type = ContentType.SERIES, name = s.name, poster = s.poster,
+                                    description = s.plot, imdbRating = rating,
+                                    streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                                    accountId = acc.id, streamId = s.seriesId,
+                                )
+                            )
+                            XtreamHubItem(
+                                id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
+                                detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                            )
+                        }
+                }
+            }
+            else -> emptyList()
+        }
+        return com.nuvio.tv.core.iptv.IptvSearchRowFilter.withoutDividers(rawItems) { it.name }
+            .distinctBy { it.cardId }
     }
 
     /**
@@ -1060,14 +1372,19 @@ class XtreamHubViewModel @Inject constructor(
             entry.setValue(list.map { if (it.cardId == cardId) it.copy(poster = u.poster) else it })
         }
         val st = _uiState.value
-        if (st.selectedAccountId == u.accountId && st.section == section &&
-            st.itemsByCategory.values.any { l -> l.any { it.cardId == cardId && it.poster == null } }
-        ) {
+        val hasCategoryHit = st.itemsByCategory.values.any { l -> l.any { it.cardId == cardId && it.poster == null } }
+        val hasSearchHit = st.vodSearchResults.any { it.cardId == cardId && it.poster == null }
+        if (st.selectedAccountId == u.accountId && st.section == section && (hasCategoryHit || hasSearchHit)) {
             _uiState.update { s ->
-                s.copy(itemsByCategory = s.itemsByCategory.mapValues { (_, list) ->
-                    if (list.none { it.cardId == cardId }) list
-                    else list.map { if (it.cardId == cardId) it.copy(poster = u.poster) else it }
-                })
+                s.copy(
+                    itemsByCategory = if (!hasCategoryHit) s.itemsByCategory else s.itemsByCategory.mapValues { (_, list) ->
+                        if (list.none { it.cardId == cardId }) list
+                        else list.map { if (it.cardId == cardId) it.copy(poster = u.poster) else it }
+                    },
+                    vodSearchResults = if (!hasSearchHit) s.vodSearchResults else s.vodSearchResults.map {
+                        if (it.cardId == cardId) it.copy(poster = u.poster) else it
+                    },
+                )
             }
         }
     }
@@ -1292,5 +1609,8 @@ class XtreamHubViewModel @Inject constructor(
 
     companion object {
         const val ARG_FIXED_SECTION = "fixedSection"
+        const val VOD_SEARCH_CATEGORY_ID = "__vod_search"
+        private const val VOD_SEARCH_LIMIT = 200
+        private const val VOD_SEARCH_INDEX_WAIT_MS = 12_000L
     }
 }

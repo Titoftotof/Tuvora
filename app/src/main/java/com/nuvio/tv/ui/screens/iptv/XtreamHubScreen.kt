@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
@@ -166,8 +167,12 @@ fun XtreamHubScreen(
     }
     var openCategoryId by remember(uiState.selectedAccountId, uiState.section) { mutableStateOf<String?>(null) }
     val firstFocus = remember { FocusRequester() }
+    val headerSearchFocus = remember { FocusRequester() }
     val headerSortFocus = remember { FocusRequester() }
     val sectionContentFocus = remember { FocusRequester() }
+    var liveSearchTriggerToken by remember { mutableIntStateOf(0) }
+    var vodSearchTriggerToken by remember { mutableIntStateOf(0) }
+    var liveSearchQuery by remember(uiState.selectedAccountId) { mutableStateOf("") }
     val isSidebarExpanded = com.nuvio.tv.LocalSidebarExpanded.current
     val onOpenSidebar = com.nuvio.tv.LocalOpenSidebar.current
     var focusWasInHeader by remember { mutableStateOf(false) }
@@ -401,6 +406,32 @@ fun XtreamHubScreen(
                 viewModel.selectSection(XtreamSection.SERIES)
             }
             Spacer(Modifier.weight(1f))
+            if (activeSectionEnabled) {
+                val activeSearchQuery = if (uiState.section == XtreamSection.LIVE) {
+                    liveSearchQuery
+                } else {
+                    uiState.vodSearchQuery
+                }
+                val searchChipLabel = when {
+                    activeSearchQuery.isBlank() -> stringResource(R.string.nav_search)
+                    activeSearchQuery.length > 22 -> activeSearchQuery.take(21) + "…"
+                    else -> activeSearchQuery
+                }
+                HubChip(
+                    label = searchChipLabel,
+                    selected = activeSearchQuery.isNotBlank(),
+                    focusRequester = headerSearchFocus,
+                    downFocusRequester = tabDownFocus,
+                    leadingIcon = Icons.Default.Search,
+                    onClick = {
+                        if (uiState.section == XtreamSection.LIVE) {
+                            liveSearchTriggerToken++
+                        } else {
+                            vodSearchTriggerToken++
+                        }
+                    }
+                )
+            }
             HubChip(
                 label = accountDisplayName,
                 selected = false,
@@ -454,6 +485,10 @@ fun XtreamHubScreen(
                     onOpenAccountPicker = { showAccountPicker = true },
                     autoFocusCategories = !showTopHeader,
                     externalCategoryFocus = if (showTopHeader) sectionContentFocus else null,
+                    showInlineSearchChip = !showTopHeader,
+                    externalSearchFocusRequester = if (showTopHeader) headerSearchFocus else null,
+                    searchTriggerToken = liveSearchTriggerToken,
+                    onSearchQueryChange = { liveSearchQuery = it },
                     suppressFocusSideEffects = suppressFocusSideEffects,
                     sidebarRestoreToken = sidebarRestoreToken,
                     onSidebarRestoreHandled = { restoringFromSidebar = false },
@@ -466,6 +501,8 @@ fun XtreamHubScreen(
                     showAccountHeader = !showTopHeader,
                     onOpenAccountPicker = { showAccountPicker = true },
                     onSelectSortOrder = viewModel::setVodSortOrder,
+                    onSearchVod = viewModel::searchVod,
+                    onClearVodSearch = viewModel::clearVodSearch,
                     onActivate = { item ->
                         if (item.contentId != null) {
                             focusedTabSection = null
@@ -491,6 +528,8 @@ fun XtreamHubScreen(
                     categoryListFocusRequester = if (showTopHeader) sectionContentFocus else null,
                     showInlineSortChip = !showTopHeader,
                     externalSortFocusRequester = if (showTopHeader) headerSortFocus else null,
+                    externalSearchFocusRequester = if (showTopHeader) headerSearchFocus else null,
+                    searchTriggerToken = vodSearchTriggerToken,
                     suppressFocusSideEffects = suppressFocusSideEffects,
                     sidebarRestoreToken = sidebarRestoreToken,
                     onSidebarRestoreHandled = { restoringFromSidebar = false },

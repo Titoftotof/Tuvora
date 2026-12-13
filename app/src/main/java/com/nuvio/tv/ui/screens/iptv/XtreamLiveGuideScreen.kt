@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -64,7 +65,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -160,6 +163,10 @@ fun LiveGuide(
     onOpenAccountPicker: (() -> Unit)? = null,
     autoFocusCategories: Boolean = false,
     externalCategoryFocus: FocusRequester? = null,
+    showInlineSearchChip: Boolean = false,
+    externalSearchFocusRequester: FocusRequester? = null,
+    searchTriggerToken: Int = 0,
+    onSearchQueryChange: (String) -> Unit = {},
     suppressFocusSideEffects: Boolean = false,
     sidebarRestoreToken: Int = 0,
     onSidebarRestoreHandled: () -> Unit = {},
@@ -312,6 +319,33 @@ fun LiveGuide(
     var channelMenuAsk by remember { mutableStateOf<Pair<GuideChannel, List<GuideChannelMenuPolicy.Action>>?>(null) }
     // F01: the channel-search keyboard dialog.
     var searchDialogOpen by remember { mutableStateOf(false) }
+    var pendingSearchResultsFocus by remember { mutableStateOf(false) }
+    val guideSearchFocus = remember { FocusRequester() }
+    var lastHandledSearchTriggerToken by remember { mutableIntStateOf(searchTriggerToken) }
+    LaunchedEffect(searchTriggerToken) {
+        if (searchTriggerToken == lastHandledSearchTriggerToken) return@LaunchedEffect
+        lastHandledSearchTriggerToken = searchTriggerToken
+        searchDialogOpen = true
+    }
+    val latestOnSearchQueryChange by rememberUpdatedState(onSearchQueryChange)
+    LaunchedEffect(uiState.searchQuery) {
+        latestOnSearchQueryChange(uiState.searchQuery)
+    }
+    LaunchedEffect(pendingSearchResultsFocus, uiState.selectedCategoryId, uiState.channels, uiState.channelsLoad) {
+        if (!pendingSearchResultsFocus) return@LaunchedEffect
+        if (uiState.selectedCategoryId != XtreamLiveGuideViewModel.SEARCH_ID) {
+            pendingSearchResultsFocus = false
+            return@LaunchedEffect
+        }
+        if (uiState.channelsLoad is com.nuvio.tv.core.iptv.LoadStatus.Loading) return@LaunchedEffect
+        if (uiState.channels.isNotEmpty()) {
+            withFrameNanos { }
+            if (channelListFocus.requestFocusOrFalse()) {
+                inCategory = true
+            }
+        }
+        pendingSearchResultsFocus = false
+    }
 
     // The replay player is a separate destination, so its return target must survive disposal.
     var replayOriginChannelId by rememberSaveable(account.id) { mutableStateOf<String?>(null) }
@@ -841,6 +875,7 @@ fun LiveGuide(
                                 rightFocus = channelListFocus,
                                 // First category routes UP back to the active tab so the tabs stay reachable.
                                 upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null,
+                                leadingIcon = if (cat.special == GuideSpecial.SEARCH) Icons.Default.Search else null,
                                 onFocused = {
                                     // A category can regain focus while the guide is being revealed,
                                     // while the left sidebar is closing, or while focus is being
@@ -903,6 +938,15 @@ fun LiveGuide(
                         directFullscreen = guideDirectFullscreen,
                         playlistName = resolvedAccountName,
                         groupName = selectedCategoryLabel,
+                        showSearchChip = showInlineSearchChip && !fullscreen,
+                        searchQuery = uiState.searchQuery,
+                        searchFocusRequester = guideSearchFocus,
+                        onSearchClick = { searchDialogOpen = true },
+                        onSearchMoveDown = {
+                            if (awayFromNow) returnToNowFocus.requestFocusOrFalse()
+                            else if (!firstChannelFocus.requestFocusOrFalse()) channelListFocus.requestFocusOrFalse()
+                        },
+                        onSearchMoveLeft = { exitCategory() },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -917,7 +961,7 @@ fun LiveGuide(
                             .focusRequester(returnToNowFocus)
                             .focusProperties {
                                 down = firstChannelFocus
-                                up = selectedTabRequester ?: FocusRequester.Default
+                                up = (if (showInlineSearchChip) guideSearchFocus else selectedTabRequester) ?: FocusRequester.Default
                             }) { Text(stringResource(R.string.iptv_guide_return_now)) }
                     }
                 }
@@ -1000,7 +1044,15 @@ fun LiveGuide(
                                 focusRequester = rowFocusRequester,
                                 entryFocusRequester = if (index == 0) firstChannelFocus else null,
                                 clampUp = index == 0,
-                                upFocusRequester = if (awayFromNow && index == 0) returnToNowFocus else null,
+                                upFocusRequester = if (index == 0) {
+                                    when {
+                                        awayFromNow -> returnToNowFocus
+                                        showInlineSearchChip -> guideSearchFocus
+                                        else -> externalSearchFocusRequester ?: selectedTabRequester
+                                    }
+                                } else {
+                                    null
+                                },
                                 layout = guideLayout,
                                 number = index + 1,
                                 name = ch.name,
@@ -1333,7 +1385,13 @@ fun LiveGuide(
                 initialQuery = uiState.searchQuery,
                 onSearch = { q ->
                     searchDialogOpen = false
+                    pendingSearchResultsFocus = q.trim().isNotBlank()
                     viewModel.searchChannels(q)
+                },
+                onClear = {
+                    searchDialogOpen = false
+                    pendingSearchResultsFocus = false
+                    viewModel.searchChannels("")
                 },
                 onDismiss = { searchDialogOpen = false },
             )
@@ -1613,6 +1671,7 @@ private fun GuideCategoryRow(
     focusRequester: FocusRequester,
     rightFocus: FocusRequester,
     upFocus: FocusRequester? = null,
+    leadingIcon: ImageVector? = null,
     onFocused: () -> Unit,
     onMenu: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -1620,7 +1679,7 @@ private fun GuideCategoryRow(
     var focused by remember { mutableStateOf(false) }
     val latestOnFocused by rememberUpdatedState(onFocused)
     LaunchedEffect(focused) { if (focused) latestOnFocused() }
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
@@ -1659,8 +1718,17 @@ private fun GuideCategoryRow(
                 }
             }
             .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+                modifier = Modifier.size(15.dp),
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
@@ -1907,6 +1975,12 @@ internal fun PreviewInfoPane(
     directFullscreen: Boolean = false,
     playlistName: String = "",
     groupName: String = "",
+    showSearchChip: Boolean = false,
+    searchQuery: String = "",
+    searchFocusRequester: FocusRequester? = null,
+    onSearchClick: () -> Unit = {},
+    onSearchMoveDown: () -> Unit = {},
+    onSearchMoveLeft: () -> Unit = {},
 ) {
     Column(
         modifier = modifier.padding(start = 18.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
@@ -1921,14 +1995,30 @@ internal fun PreviewInfoPane(
                 playlistName.takeIf { it.isNotBlank() },
             ).joinToString("  •  ")
         }
-        Text(
-            text = now?.title ?: channelName.orEmpty(),
-            style = MaterialTheme.typography.titleLarge,
-            color = TiviMateStyle.TextPrimary,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = now?.title ?: channelName.orEmpty(),
+                style = MaterialTheme.typography.titleLarge,
+                color = TiviMateStyle.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (showSearchChip && searchFocusRequester != null) {
+                GuideSearchChip(
+                    query = searchQuery,
+                    focusRequester = searchFocusRequester,
+                    onMoveDown = onSearchMoveDown,
+                    onMoveLeft = onSearchMoveLeft,
+                    onClick = onSearchClick,
+                )
+            }
+        }
         if (previewError != null) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -2103,9 +2193,85 @@ private fun GuidePlayingIndicator(color: Color = GuidePlayingAccent) {
     }
 }
 
+@Composable
+private fun GuideSearchChip(
+    query: String,
+    focusRequester: FocusRequester,
+    onMoveDown: () -> Unit,
+    onMoveLeft: () -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val latestOnMoveDown by rememberUpdatedState(onMoveDown)
+    val latestOnMoveLeft by rememberUpdatedState(onMoveLeft)
+    val hasQuery = query.isNotBlank()
+    val label = if (hasQuery) query else stringResource(R.string.nav_search)
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(TiviMateStyle.ShapeSm)
+            .background(
+                when {
+                    focused -> TiviMateStyle.FocusSurface
+                    hasQuery -> TiviMateStyle.SelectedSurface
+                    else -> TiviMateStyle.Background.copy(alpha = 0.72f)
+                },
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    focused -> TiviMateStyle.FocusSurface
+                    hasQuery -> TiviMateStyle.Accent.copy(alpha = 0.65f)
+                    else -> Color.White.copy(alpha = 0.20f)
+                },
+                shape = TiviMateStyle.ShapeSm,
+            )
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                when (event.key) {
+                    Key.DirectionDown -> {
+                        if (event.type == KeyEventType.KeyDown) latestOnMoveDown()
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        if (event.type == KeyEventType.KeyDown) latestOnMoveLeft()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = null,
+            tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 140.dp),
+        )
+    }
+}
+
 /** F01: type a channel name for the guide's Search row. The keyboard opens with the dialog. */
 @Composable
-private fun GuideSearchDialog(initialQuery: String, onSearch: (String) -> Unit, onDismiss: () -> Unit) {
+private fun GuideSearchDialog(
+    initialQuery: String,
+    onSearch: (String) -> Unit,
+    onClear: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     var text by remember { mutableStateOf(initialQuery) }
     val fieldFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fieldFocus.requestFocus() } }
@@ -2136,6 +2302,9 @@ private fun GuideSearchDialog(initialQuery: String, onSearch: (String) -> Unit, 
             ),
         )
         Button(onClick = { onSearch(text) }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.iptv_guide_search_action)) }
+        if (initialQuery.isNotBlank()) {
+            Button(onClick = onClear, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.iptv_vod_search_clear)) }
+        }
         Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel)) }
     }
 }
