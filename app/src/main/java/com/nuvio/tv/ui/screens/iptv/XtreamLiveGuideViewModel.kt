@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -354,7 +355,9 @@ class XtreamLiveGuideViewModel @Inject constructor(
         )
         ids.forEach(::ensureEpg)
         // A travelled window reads its cells from the store, which just changed under it.
-        if (!GuideTimeTravel.isAtLiveEdge(state.windowStartMs, System.currentTimeMillis())) publishVisibleWindows()
+        if (!GuideTimeTravel.isAtLiveEdge(state.windowStartMs, System.currentTimeMillis())) {
+            publishVisibleWindows(fillMissingHistory = true)
+        }
     }
 
     /** Live channel ids currently in the platform Library (drives the ★ + add/remove). */
@@ -369,6 +372,8 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private var epgFocusJob: Job? = null
     /** The latest "rows follow the window" read; a newer travel step cancels the older one. */
     private var windowPublishJob: Job? = null
+    /** Bounded historical-EPG backfill for visible rows missing programmes on a travelled slot. */
+    private var windowHistoryJob: Job? = null
     private val epgRequested = mutableSetOf<Int>()
 
     /**
@@ -377,6 +382,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
      * TileEpgAdmission's per-channel cooldown, so every platform is polite in the same way.
      */
     private val epgFetchGate = kotlinx.coroutines.sync.Semaphore(EPG_FETCH_PERMITS)
+    private val epgHistoryGate = kotlinx.coroutines.sync.Semaphore(EPG_HISTORY_PERMITS)
     private val epgAdmission = com.nuvio.tv.core.iptv.TileEpgAdmission()
 
     // Caches so revisiting an account/category is instant (no spinner flash, no re-fetch).
@@ -648,6 +654,10 @@ class XtreamLiveGuideViewModel @Inject constructor(
             channelsJob = null
             epgFocusJob?.cancel()
             epgFocusJob = null
+            windowPublishJob?.cancel()
+            windowPublishJob = null
+            windowHistoryJob?.cancel()
+            windowHistoryJob = null
         }
         account = acc
         // Warm this account's OWN whole guide (xmltv.php), so the store rung has something to serve
@@ -875,6 +885,8 @@ class XtreamLiveGuideViewModel @Inject constructor(
         // automatic single retryOnce below deliberately does NOT reset.
         if (force) IptvPanelGuard.resetForAccount(acc)
         channelsJob?.cancel()
+        windowPublishJob?.cancel()
+        windowHistoryJob?.cancel()
         // Cache hit for a network-backed category: swap channels in directly, skipping the empty-list
         // + loadingChannels spinner flash on revisit. (FAVORITES/RECENT stay dynamic — not cached here.)
         if (category.special == null || category.special == GuideSpecial.ALL) {
@@ -1039,6 +1051,12 @@ class XtreamLiveGuideViewModel @Inject constructor(
         GuideEpgPrefetchPolicy.onChannelsLoaded(channels.size).forEach { index ->
             channels.getOrNull(index)?.let { ensureEpg(it.streamId) }
         }
+        if (GuideTimeTravel.isAtLiveEdge(_uiState.value.windowStartMs, System.currentTimeMillis())) {
+            channels.firstOrNull()?.let(::ensureHistory)
+            publishVisibleWindows(fillMissingHistory = false)
+        } else {
+            publishVisibleWindows(fillMissingHistory = true)
+        }
     }
 
     /** One quiet retry for flaky IPTV panels; second failure bubbles up as null. */
@@ -1065,14 +1083,13 @@ class XtreamLiveGuideViewModel @Inject constructor(
             GuideEpgPrefetchPolicy.onFocusChanged(center, channels.size).forEach { index ->
                 channels.getOrNull(index)?.let { ensureEpg(it.streamId) }
             }
-            // History for the FOCUSED channel alone. GuideEpgPrefetchPolicy prefetches now/next
-            // around it because that is one cheap call each; a week of programmes per channel is
-            // not, so this one deliberately does not follow the window.
-            ensureHistory(channel)
-            // In a travelled window the rows scrolling into view follow it from disk as well
-            // (UX54); the live window keeps its now/next first paint untouched.
-            if (!GuideTimeTravel.isAtLiveEdge(_uiState.value.windowStartMs, System.currentTimeMillis())) {
-                publishVisibleWindows()
+            // In a travelled window, fill every visible row around focus (disk first, then bounded
+            // history backfill for rows still missing data on this slot); at the live edge keep
+            // history scoped to the focused row.
+            if (GuideTimeTravel.isAtLiveEdge(_uiState.value.windowStartMs, System.currentTimeMillis())) {
+                ensureHistory(channel)
+            } else {
+                publishVisibleWindows(fillMissingHistory = true)
             }
         }
     }
@@ -1461,16 +1478,20 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private fun ensureHistory(channel: GuideChannel) {
         val acc = account ?: return
         if (!_uiState.value.catchUpSupported || channel.streamId <= 0) return
+        val accountId = acc.id
         viewModelScope.launch {
-            runCatching {
-                historyFetcher.ensure(
-                    playlistId = acc.id,
-                    channelId = epgChannelKey(channel.streamId),
-                    catchUpDays = channel.catchUpDays,
-                    nowMs = System.currentTimeMillis(),
-                )
+            epgHistoryGate.withPermit {
+                if (account?.id != accountId) return@withPermit
+                runCatching {
+                    historyFetcher.ensure(
+                        playlistId = accountId,
+                        channelId = epgChannelKey(channel.streamId),
+                        catchUpDays = channel.catchUpDays,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                }
+                if (account?.id == accountId) publishWindows(listOf(channel))
             }
-            publishWindows(listOf(channel))
         }
     }
 
@@ -1493,23 +1514,25 @@ class XtreamLiveGuideViewModel @Inject constructor(
     }
 
     /**
-     * Republishes the cells of [channels] for the CURRENT visible window from the database — a
+     * Republishes the cells of [channels] for the CURRENT visible window from local storage — a
      * windowed read with the description truncated in SQL, so a travelling guide costs one
      * screenful of rows rather than the whole archive. Disk only: no row here costs a request.
      *
      * Each row takes the channel's own catch-up table when it has one (it carries the panel's
-     * archive marks), else the playlist's whole-guide store (6 h back, 48 h ahead), so rows that
-     * were never focused follow the window too (UX54). A row with nothing stored keeps what it has
-     * — the panel's now/next stays the first paint. One state update per batch, and none at all if
-     * the window has moved past what was read: a stale read must never repaint the new window.
+     * archive marks), else the playlist's whole-guide store (6 h back, 48 h ahead), else the
+     * local EPG mirror, so rows that were never focused follow the window too (UX54). A row with
+     * nothing stored keeps what it has — the panel's now/next stays the first paint. Returns the
+     * stream ids that have at least one stored programme overlapping the visible window.
      */
-    private suspend fun publishWindows(channels: List<GuideChannel>) {
-        val acc = account ?: return
+    private suspend fun publishWindows(channels: List<GuideChannel>): Set<Int> {
+        val acc = account ?: return emptySet()
         val windowStart = _uiState.value.windowStartMs
+        val windowEnd = windowStart + GuideTimeTravel.WINDOW_MS
         val fromMs = GuideWindowRows.readFromMs(windowStart)
         val toMs = GuideWindowRows.readToMs(windowStart)
         val nowMs = System.currentTimeMillis()
         val published = LinkedHashMap<Int, List<XtreamProgram>>()
+        val covered = HashSet<Int>(channels.size)
         for (channel in channels) {
             if (channel.streamId <= 0 || channel.streamId in published) continue
             val table = runCatching {
@@ -1519,19 +1542,38 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 // B10/F14: the user's pick, else the ingest's match (provider id, then cleaned name).
                 xmltv.storedWindow(acc, channel.streamId, fromMs, toMs)
             }.getOrDefault(emptyList())
-            val rows = GuideWindowRows.pick(table, store) ?: continue
-            published[channel.streamId] = rows.map {
-                XtreamProgram(
-                    title = it.title,
-                    description = it.desc.orEmpty(),
-                    startMs = it.startMs,
-                    endMs = it.endMs,
-                    nowPlaying = nowMs in it.startMs until it.endMs,
-                    hasArchive = it.hasArchive.takeIf { marked -> marked },
-                )
+            val storedRows = GuideWindowRows.pick(table, store)
+            val programmes = if (storedRows != null) {
+                storedRows.map {
+                    XtreamProgram(
+                        title = it.title,
+                        description = it.desc.orEmpty(),
+                        startMs = it.startMs,
+                        endMs = it.endMs,
+                        nowPlaying = nowMs in it.startMs until it.endMs,
+                        hasArchive = it.hasArchive.takeIf { marked -> marked },
+                    )
+                }
+            } else {
+                runCatching {
+                    epgMirror.programmesWindow(acc.id, channel.streamId, fromMs, toMs)
+                }.getOrDefault(emptyList()).map {
+                    XtreamProgram(
+                        title = it.title,
+                        description = it.desc.orEmpty(),
+                        startMs = it.startMs,
+                        endMs = it.endMs,
+                        nowPlaying = nowMs in it.startMs until it.endMs,
+                    )
+                }
+            }
+            if (programmes.isEmpty()) continue
+            published[channel.streamId] = programmes
+            if (GuideWindowRows.hasProgrammeInWindow(programmes, windowStart, windowEnd)) {
+                covered += channel.streamId
             }
         }
-        if (published.isEmpty()) return
+        if (published.isEmpty()) return covered
         _uiState.update { state ->
             // Identity at write time: if the window moved past what was read (a travel step, not
             // the minute tick's slot roll, which the read's margin covers) or the playlist
@@ -1543,18 +1585,63 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 GuideWindowRows.mergeStoredWindow(state.epg[streamId], programmes)
             })
         }
+        return covered
     }
 
-    /** The focused row and the screenful around it follow the window (see [GuideWindowRows]). */
-    private fun publishVisibleWindows() {
+    /**
+     * The focused row and the screenful around it follow the window (see [GuideWindowRows]).
+     * When [fillMissingHistory] is true on a catch-up-capable playlist, visible rows that still
+     * lack programmes for the displayed slot trigger a bounded, cancellable historical EPG
+     * backfill (nearest-first, at most [EPG_HISTORY_PERMITS] concurrent panel requests).
+     */
+    private fun publishVisibleWindows(fillMissingHistory: Boolean = false) {
         val state = _uiState.value
+        val acc = account ?: return
         val center = state.channels.indexOfFirst { it.contentId == state.focusedChannelId }
             .takeIf { it >= 0 } ?: 0
         val rows = GuideWindowRows.rowsFollowingWindow(center, state.channels.size)
             .mapNotNull { state.channels.getOrNull(it) }
         if (rows.isEmpty()) return
+        val expectedWindowStart = state.windowStartMs
+        val expectedAccountId = acc.id
         windowPublishJob?.cancel()
-        windowPublishJob = viewModelScope.launch { publishWindows(rows) }
+        windowHistoryJob?.cancel()
+        windowPublishJob = viewModelScope.launch {
+            val covered = publishWindows(rows)
+            if (!fillMissingHistory || !_uiState.value.catchUpSupported) return@launch
+            val missing = GuideWindowRows.missingHistoryRows(
+                visibleRows = rows,
+                coveredStreamIds = covered,
+                streamIdOf = { it.streamId },
+            )
+            if (missing.isEmpty()) return@launch
+            windowHistoryJob = viewModelScope.launch {
+                coroutineScope {
+                    for (channel in missing) {
+                        launch {
+                            epgHistoryGate.withPermit {
+                                if (account?.id != expectedAccountId ||
+                                    _uiState.value.windowStartMs != expectedWindowStart
+                                ) return@withPermit
+                                runCatching {
+                                    historyFetcher.ensure(
+                                        playlistId = expectedAccountId,
+                                        channelId = epgChannelKey(channel.streamId),
+                                        catchUpDays = channel.catchUpDays,
+                                        nowMs = System.currentTimeMillis(),
+                                    )
+                                }
+                                if (account?.id == expectedAccountId &&
+                                    _uiState.value.windowStartMs == expectedWindowStart
+                                ) {
+                                    publishWindows(listOf(channel))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1563,15 +1650,16 @@ class XtreamLiveGuideViewModel @Inject constructor(
      */
     fun travelWindow(slots: Int): Boolean {
         val channel = _uiState.value.focusedChannel
+        val nowMs = System.currentTimeMillis()
         val next = GuideTimeTravel.shift(
             currentStartMs = _uiState.value.windowStartMs,
             slots = slots,
-            nowMs = System.currentTimeMillis(),
+            nowMs = nowMs,
             catchUpDays = channel?.catchUpDays ?: 0,
         )
         if (next == _uiState.value.windowStartMs) return false
         _uiState.update { it.copy(windowStartMs = next) }
-        publishVisibleWindows()
+        publishVisibleWindows(fillMissingHistory = !GuideTimeTravel.isAtLiveEdge(next, nowMs))
         return true
     }
 
@@ -1581,7 +1669,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
         if (live == _uiState.value.windowStartMs) return
         _uiState.update { it.copy(windowStartMs = live) }
         // Every row on screen comes back with it — they were showing the travelled window.
-        publishVisibleWindows()
+        publishVisibleWindows(fillMissingHistory = false)
     }
 
     /**
@@ -1671,6 +1759,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
         /** Concurrent EPG requests allowed at the panel — the same ceiling TileEpgQueue uses, and
          *  the same one iptvnator settled on for the identical reason (providers rate-limit). */
         private const val EPG_FETCH_PERMITS = 2
+        private const val EPG_HISTORY_PERMITS = 2
         private const val GUIDE_EPG_WINDOW_MS = 3 * 60 * 60 * 1000L  // mirror-fallback fetch span for the timeline
         private const val RETRY_DELAY_MS = 1000L         // pause before the single panel-flake retry
         private const val EPG_CHANNEL_PREFIX = "sid:"    // keeps stream ids out of the tvg-id namespace

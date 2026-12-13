@@ -72,6 +72,9 @@ internal object GuideWindowRows {
     fun readCovers(fromMs: Long, toMs: Long, windowStartMs: Long): Boolean =
         windowStartMs >= fromMs && windowStartMs + GuideTimeTravel.WINDOW_MS <= toMs
 
+    /** Maximum visible rows per window step allowed to trigger bounded historical EPG backfill. */
+    const val MAX_VISIBLE_HISTORY_BACKFILL = 12
+
     /**
      * Rows that republish when the window moves: the focused row and a screenful around it,
      * nearest first — the same neighbourhood the now/next prefetch covers. Disk reads only; no
@@ -79,4 +82,36 @@ internal object GuideWindowRows {
      */
     fun rowsFollowingWindow(focusedIndex: Int, rowCount: Int): List<Int> =
         GuideEpgPrefetchPolicy.indexesAround(focusedIndex, rowCount)
+
+    /**
+     * Whether [programmes] contains at least one entry overlapping the visible timeline window
+     * `[windowStartMs, windowEndMs)`.
+     */
+    fun hasProgrammeInWindow(
+        programmes: List<XtreamProgram>,
+        windowStartMs: Long,
+        windowEndMs: Long = windowStartMs + GuideTimeTravel.WINDOW_MS,
+    ): Boolean = programmes.any { it.endMs > windowStartMs && it.startMs < windowEndMs }
+
+    /**
+     * Picks the visible rows (ordered nearest-first around focus) that still have no stored
+     * programme covering the visible window and should trigger bounded historical EPG backfill.
+     */
+    fun <T> missingHistoryRows(
+        visibleRows: List<T>,
+        coveredStreamIds: Set<Int>,
+        streamIdOf: (T) -> Int,
+        maxCount: Int = MAX_VISIBLE_HISTORY_BACKFILL,
+    ): List<T> {
+        if (maxCount <= 0) return emptyList()
+        val seen = HashSet<Int>(minOf(visibleRows.size, maxCount))
+        val out = ArrayList<T>(minOf(visibleRows.size, maxCount))
+        for (row in visibleRows) {
+            val streamId = streamIdOf(row)
+            if (streamId <= 0 || streamId in coveredStreamIds || !seen.add(streamId)) continue
+            out.add(row)
+            if (out.size >= maxCount) break
+        }
+        return out
+    }
 }

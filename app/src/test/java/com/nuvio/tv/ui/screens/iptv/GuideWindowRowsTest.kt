@@ -81,4 +81,29 @@ class GuideWindowRowsTest {
         assertTrue("two pages back is stale", !GuideWindowRows.readCovers(from, to, start - 2 * GuideTimeTravel.WINDOW_MS))
         assertTrue("two pages forward is stale", !GuideWindowRows.readCovers(from, to, start + 2 * GuideTimeTravel.WINDOW_MS))
     }
+
+    @Test
+    fun `hasProgrammeInWindow checks overlap against the displayed two-hour slot`() {
+        val windowStart = now + 2 * hour
+        val beforeOnly = listOf(past, airing, prog("EndsAtStart", now + hour, windowStart))
+        val afterOnly = listOf(prog("StartsAtEnd", windowStart + GuideTimeTravel.WINDOW_MS, windowStart + 3 * hour))
+        val overlapping = listOf(prog("Inside", windowStart + 30 * 60_000L, windowStart + hour))
+        assertTrue("touching start edge does not cover", !GuideWindowRows.hasProgrammeInWindow(beforeOnly, windowStart))
+        assertTrue("touching end edge does not cover", !GuideWindowRows.hasProgrammeInWindow(afterOnly, windowStart))
+        assertTrue("overlapping programme covers", GuideWindowRows.hasProgrammeInWindow(overlapping, windowStart))
+    }
+
+    @Test
+    fun `missingHistoryRows preserves nearest-first order, skips covered and invalid ids, and respects cap`() {
+        val visible = listOf(10, 9, 11, 0, 8, 12, 11, 7, 13)
+        val covered = setOf(10, 8)
+        assertEquals(
+            listOf(9, 11, 12, 7),
+            GuideWindowRows.missingHistoryRows(visible, covered, streamIdOf = { it }, maxCount = 4),
+        )
+        assertEquals(
+            emptyList<Int>(),
+            GuideWindowRows.missingHistoryRows(visible, covered, streamIdOf = { it }, maxCount = 0),
+        )
+    }
 }

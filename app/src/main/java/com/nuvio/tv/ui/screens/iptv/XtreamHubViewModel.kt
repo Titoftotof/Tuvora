@@ -519,7 +519,7 @@ class XtreamHubViewModel @Inject constructor(
             val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
-            deferredPosters.remove(section)?.let { (key, missing) ->
+            deferredPosters.remove(acc.id to section)?.let { (key, missing) ->
                 if (items.keys.any { itemsCacheKey(acc.id, section, sortOrder, it) == key }) {
                     viewModelScope.launch { resolver.ensureIndexed(acc, section.matchKind) }
                     if (missing.isNotEmpty()) posterEnricher.enqueue(acc, section.matchKind, missing)
@@ -988,6 +988,7 @@ class XtreamHubViewModel @Inject constructor(
         itemsCache.keys.removeAll { it.startsWith("$accountId|") }
         hasMoreCache.keys.removeAll { it.startsWith("$accountId|") }
         totalCountCache.keys.removeAll { it.startsWith("$accountId|") }
+        deferredPosters.keys.removeAll { it.first == accountId }
         if (_uiState.value.selectedAccountId == accountId) {
             _uiState.update { it.copy(catalogueGeneration = it.catalogueGeneration + 1L, itemsByCategory = emptyMap(), rowLoads = emptyMap(), hasMoreByCategory = emptyMap(), totalCountByCategory = emptyMap()) }
             loadCategories()
@@ -1001,7 +1002,7 @@ class XtreamHubViewModel @Inject constructor(
     }
 
     private var prewarmJob: Job? = null
-    private val deferredPosters = mutableMapOf<XtreamSection, Pair<String, List<Int>>>()
+    private val deferredPosters = mutableMapOf<Pair<String, XtreamSection>, Pair<String, List<Int>>>()
 
     private fun scheduleVodPrewarm(acc: XtreamAccount) {
         if (fixedSection != null || !acc.isXtream()) return
@@ -1042,7 +1043,7 @@ class XtreamHubViewModel @Inject constructor(
         itemsCache[key] = page.items
         hasMoreCache[key] = page.hasMore
         page.totalCount?.let { totalCountCache[totalCountCacheKey(acc.id, section, id)] = it }
-        deferredPosters[section] = key to page.missingPosters
+        deferredPosters[acc.id to section] = key to page.missingPosters
     }
 
     private fun loadCategories() {
@@ -1056,6 +1057,7 @@ class XtreamHubViewModel @Inject constructor(
             itemsCache.keys.removeAll { it.startsWith("${acc.id}|") }
             hasMoreCache.keys.removeAll { it.startsWith("${acc.id}|") }
             totalCountCache.keys.removeAll { it.startsWith("${acc.id}|") }
+            deferredPosters.keys.removeAll { it.first == acc.id }
             cacheCheckedAt[acc.id] = System.currentTimeMillis()
         }
         // A file playlist synced from another device has no local copy (file contents don't
