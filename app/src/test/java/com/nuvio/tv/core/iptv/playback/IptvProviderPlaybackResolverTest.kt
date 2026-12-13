@@ -295,6 +295,26 @@ class IptvProviderPlaybackResolverTest {
     }
 
     @Test
+    fun `catch-up seekOffsetMs shifts timeshift start and shortens duration while keeping programme identity`() = runTest {
+        val account = account(sourceType = XtreamAccount.SOURCE_XTREAM)
+        val resolver = resolver(account) { _, _, _, _ -> error("catch-up must not use live resolver") }
+        // 2026-10-03 19:00 UTC for 60 minutes, shifted forward by 10 minutes -> 19:10 for 50 minutes.
+        val window = ProviderCatchUpWindow(
+            startEpochMs = 1_791_054_000_000L,
+            endEpochMs = 1_791_057_600_000L,
+            seekOffsetMs = 10 * 60_000L,
+        )
+
+        val shifted = resolver.resolve(
+            selection(account, ProviderSourceType.XTREAM, ContentType.CATCH_UP, window = window),
+            ProviderResolutionContext(ProviderResolutionTrigger.INITIAL),
+        ).success()
+
+        assertTrue("shifted start expected: ${shifted.request.url}", shifted.request.url.contains("/50/2026-10-03:19-10/"))
+        assertEquals(DeliveryType.RAW_TRANSPORT_STREAM, shifted.evidence.delivery?.value)
+    }
+
+    @Test
     fun `source and content identity mismatches fail before any provider call`() = runTest {
         val account = account(sourceType = XtreamAccount.SOURCE_XTREAM)
         var calls = 0

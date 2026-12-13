@@ -14,12 +14,15 @@ import androidx.lifecycle.SavedStateHandle
 import com.nuvio.tv.ui.navigation.LiveSessionSavedState
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.playback.core.ContentType
-import com.nuvio.tv.ui.screens.player.CatchUpPlaybackPolicy
+import com.nuvio.tv.playback.core.DeliveryType
 import com.nuvio.tv.playback.core.PlaybackProfileId
 import com.nuvio.tv.playback.core.PlaybackSnapshot
+import com.nuvio.tv.playback.core.PlaybackState
 import com.nuvio.tv.playback.core.PlaybackTrackId
+import com.nuvio.tv.playback.core.ProviderCatchUpWindow
 import com.nuvio.tv.playback.core.ProviderPlaybackSelection
 import com.nuvio.tv.playback.core.ProviderSelectionId
+import com.nuvio.tv.ui.screens.player.CatchUpPlaybackPolicy
 import com.nuvio.tv.playback.core.SessionProfile
 import com.nuvio.tv.playback.core.VideoDimensions
 import com.nuvio.tv.playback.host.AndroidCleanLiveHostFactory
@@ -202,6 +205,11 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
     private var committedSeekDispatched: Boolean = false
     private var seekCommitSeq: Int = 0
     private var seekSettleJob: Job? = null
+    private var replayBaseOffsetMs: Long = 0L
+    private var replayTotalDurationMs: Long? = null
+    private var replayRetuneGeneration: Long? = null
+    private var replayRetuneInFlight: Boolean = false
+    private var replayDelivery: DeliveryType? = null
     private var activeTarget: LiveChannelTarget? = null
         set(value) {
             if (field !== value) {
@@ -210,6 +218,11 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
                 committedSeekTargetMs = null
                 committedSeekDispatched = false
                 seekCommitSeq++
+                replayBaseOffsetMs = 0L
+                replayTotalDurationMs = null
+                replayRetuneGeneration = null
+                replayRetuneInFlight = false
+                replayDelivery = null
                 replayClock.value = 0L
             }
             field = value
@@ -590,11 +603,33 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
     fun requestResume() = requestCommand { it.resume() }
     fun requestRetry() = requestCommand { it.retry() }
 
+    private fun effectiveReplayPositionMs(snapshot: PlaybackSnapshot): Long =
+        if (replayRetuneInFlight) replayBaseOffsetMs else replayBaseOffsetMs + snapshot.positionMs
+
+    private fun effectiveReplayDurationMs(snapshot: PlaybackSnapshot): Long? {
+        val raw = snapshot.durationMs?.takeIf { it > 0L }
+        val retuneGen = replayRetuneGeneration
+        if (raw != null && (!replayRetuneInFlight || retuneGen == null || snapshot.generation >= retuneGen)) {
+            return replayBaseOffsetMs + raw
+        }
+        return replayTotalDurationMs
+    }
+
+    private fun isReplayRetuneSettled(snapshot: PlaybackSnapshot): Boolean =
+        snapshot.state == PlaybackState.PLAYING ||
+            snapshot.state == PlaybackState.DEGRADED ||
+            snapshot.state == PlaybackState.FAILED ||
+            snapshot.state == PlaybackState.STOPPED ||
+            snapshot.isPlaying
+
+    private fun isReplayInteractiveSeekable(snapshot: PlaybackSnapshot): Boolean =
+        snapshot.seekable || (replayRetuneInFlight && replayTotalDurationMs != null && snapshot.state != PlaybackState.FAILED)
+
     private fun replaySeekCeilingMs(
-        window: com.nuvio.tv.playback.core.ProviderCatchUpWindow,
+        window: ProviderCatchUpWindow,
         snapshot: PlaybackSnapshot,
     ): Long {
-        val duration = snapshot.durationMs?.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val duration = effectiveReplayDurationMs(snapshot) ?: Long.MAX_VALUE
         // Landing exactly on the stream's last frame ends the replay; stop a few seconds short.
         return (
             minOf(
@@ -610,9 +645,9 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
         val window = target.selection.catchUpWindow ?: return
         val source = host ?: return
         val snapshot = source.snapshot.value
-        if (!snapshot.seekable || target.selection.contentType != ContentType.CATCH_UP) return
+        if (!isReplayInteractiveSeekable(snapshot) || target.selection.contentType != ContentType.CATCH_UP) return
         val ceiling = replaySeekCeilingMs(window, snapshot)
-        val base = pendingSeekMs ?: committedSeekTargetMs ?: snapshot.positionMs
+        val base = pendingSeekMs ?: committedSeekTargetMs ?: effectiveReplayPositionMs(snapshot)
         // Already past the ceiling: forward has nowhere to go and must never jump backwards.
         if (deltaMs > 0L && base >= ceiling) return
         val destination = (base + deltaMs).coerceIn(0L, ceiling)
@@ -629,31 +664,97 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
         val source = host ?: return
         val snapshot = source.snapshot.value
         pendingSeekMs = null
-        if (!snapshot.seekable || target.selection.contentType != ContentType.CATCH_UP) return
-        val destination = requested.coerceIn(0L, replaySeekCeilingMs(window, snapshot))
+        if (!isReplayInteractiveSeekable(snapshot) || target.selection.contentType != ContentType.CATCH_UP) return
+        val ceiling = replaySeekCeilingMs(window, snapshot)
+        val destination = requested.coerceIn(0L, ceiling)
+        val currentPos = effectiveReplayPositionMs(snapshot)
+        val delivery = snapshot.delivery ?: replayDelivery
+        val decision = ReplaySeekPolicy.decide(
+            targetMs = destination,
+            currentPositionMs = currentPos,
+            baseOffsetMs = replayBaseOffsetMs,
+            localBufferedPositionMs = if (replayRetuneInFlight) 0L else snapshot.bufferedPositionMs,
+            ceilingMs = ceiling,
+            windowDurationMs = window.endEpochMs - window.startEpochMs,
+            sourceType = target.selection.sourceType,
+            delivery = delivery,
+        )
         val commitSeq = ++seekCommitSeq
-        committedSeekTargetMs = destination
-        committedSeekOriginMs = snapshot.positionMs
-        committedSeekDispatched = false
-        replayClock.value = destination
         seekSettleJob?.cancel()
-        requestCommand { current ->
-            val latest = current.snapshot.value
-            if (current === source && activeTarget === target && latest.seekable &&
-                latest.generation == snapshot.generation &&
-                pendingSeekMs == null && seekCommitSeq == commitSeq
-            ) {
-                current.seekTo(destination)
-                committedSeekDispatched = true
-            }
-        }
-        // Hold the preview only until the post-seek snapshot lands (typically <100ms), with a short fallback.
-        seekSettleJob = ownerScope.launch {
-            delay(REPLAY_SEEK_SETTLE_TIMEOUT_MS)
-            if (pendingSeekMs == null && seekCommitSeq == commitSeq) {
-                committedSeekTargetMs = null
+        when (decision) {
+            is ReplaySeekDecision.NativeSeek -> {
+                val displayTarget = replayBaseOffsetMs + decision.localPositionMs
+                committedSeekTargetMs = displayTarget
+                committedSeekOriginMs = currentPos
                 committedSeekDispatched = false
-                replayClock.value = source.snapshot.value.positionMs
+                replayClock.value = displayTarget
+                requestCommand { current ->
+                    val latest = current.snapshot.value
+                    if (current === source && activeTarget === target && latest.seekable &&
+                        latest.generation == snapshot.generation &&
+                        pendingSeekMs == null && seekCommitSeq == commitSeq
+                    ) {
+                        current.seekTo(decision.localPositionMs)
+                        committedSeekDispatched = true
+                    }
+                }
+                // Hold the preview only until the post-seek snapshot lands (typically <100ms), with a short fallback.
+                seekSettleJob = ownerScope.launch {
+                    delay(REPLAY_SEEK_SETTLE_TIMEOUT_MS)
+                    if (pendingSeekMs == null && seekCommitSeq == commitSeq) {
+                        committedSeekTargetMs = null
+                        committedSeekDispatched = false
+                        replayClock.value = effectiveReplayPositionMs(source.snapshot.value)
+                    }
+                }
+            }
+            is ReplaySeekDecision.TimeshiftRetune -> {
+                committedSeekTargetMs = decision.newBaseOffsetMs
+                committedSeekOriginMs = currentPos
+                committedSeekDispatched = false
+                replayClock.value = decision.newBaseOffsetMs
+                requestCommand { current ->
+                    val latest = current.snapshot.value
+                    if (current === source && activeTarget === target &&
+                        isReplayInteractiveSeekable(latest) &&
+                        pendingSeekMs == null && seekCommitSeq == commitSeq
+                    ) {
+                        val wasPaused = !latest.playWhenReady
+                        val baseSelection = target.selection
+                        val shiftedSelection = ProviderPlaybackSelection(
+                            sourceType = baseSelection.sourceType,
+                            accountId = baseSelection.accountId,
+                            itemId = baseSelection.itemId,
+                            contentKey = baseSelection.contentKey,
+                            contentType = ContentType.CATCH_UP,
+                            catchUpWindow = ProviderCatchUpWindow(
+                                startEpochMs = window.startEpochMs,
+                                endEpochMs = window.endEpochMs,
+                                seekOffsetMs = decision.newBaseOffsetMs,
+                            ),
+                            providerConnectionLimit = baseSelection.providerConnectionLimit,
+                            declaredEvidence = baseSelection.declaredEvidence,
+                        )
+                        replayBaseOffsetMs = decision.newBaseOffsetMs
+                        replayRetuneInFlight = true
+                        replayRetuneGeneration = null
+                        committedSeekDispatched = true
+                        replayClock.value = decision.newBaseOffsetMs
+                        val gen = current.zap(shiftedSelection, playbackProfile(target), mediaMetadata(target))
+                        replayRetuneGeneration = gen
+                        if (wasPaused) current.pause()
+                        val afterZap = current.snapshot.value
+                        if (afterZap.generation >= gen && isReplayRetuneSettled(afterZap)) {
+                            replayRetuneInFlight = false
+                            replayRetuneGeneration = null
+                            if (afterZap.state != PlaybackState.FAILED) {
+                                committedSeekTargetMs = null
+                                committedSeekDispatched = false
+                            }
+                        }
+                        publishSnapshot(afterZap)
+                    }
+                }
             }
         }
     }
@@ -887,20 +988,45 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
 
     private fun publishSnapshot(snapshot: PlaybackSnapshot) {
         val target = activeTarget ?: return
-        if (target.selection.contentType == ContentType.CATCH_UP && pendingSeekMs == null) {
-            val committed = committedSeekTargetMs
-            if (committed == null) {
-                replayClock.value = snapshot.positionMs
-            } else if (committedSeekDispatched &&
-                kotlin.math.abs(snapshot.positionMs - committed) <= kotlin.math.abs(snapshot.positionMs - committedSeekOriginMs) &&
-                kotlin.math.abs(snapshot.positionMs - committed) <= REPLAY_SEEK_LANDING_TOLERANCE_MS
+        var publishedDurationMs = snapshot.durationMs
+        var publishedSeekable = snapshot.seekable
+        if (target.selection.contentType == ContentType.CATCH_UP) {
+            if (snapshot.delivery != null) replayDelivery = snapshot.delivery
+            val retuneGen = replayRetuneGeneration
+            if (replayRetuneInFlight && retuneGen != null &&
+                snapshot.generation >= retuneGen && isReplayRetuneSettled(snapshot)
             ) {
-                // The player has landed closer to the requested keyframe than the pre-seek origin;
-                // hand the clock back right away instead of freezing the bar.
-                committedSeekTargetMs = null
-                committedSeekDispatched = false
-                seekSettleJob?.cancel()
-                replayClock.value = snapshot.positionMs
+                replayRetuneInFlight = false
+                replayRetuneGeneration = null
+                if (snapshot.state != PlaybackState.FAILED) {
+                    committedSeekTargetMs = null
+                    committedSeekDispatched = false
+                }
+            }
+            val effectiveDuration = effectiveReplayDurationMs(snapshot)
+            if (effectiveDuration != null) replayTotalDurationMs = effectiveDuration
+            publishedDurationMs = effectiveDuration
+            publishedSeekable = isReplayInteractiveSeekable(snapshot)
+            if (pendingSeekMs == null) {
+                if (replayRetuneInFlight) {
+                    replayClock.value = replayBaseOffsetMs
+                } else {
+                    val effectivePos = replayBaseOffsetMs + snapshot.positionMs
+                    val committed = committedSeekTargetMs
+                    if (committed == null) {
+                        replayClock.value = effectivePos
+                    } else if (committedSeekDispatched &&
+                        kotlin.math.abs(effectivePos - committed) <= kotlin.math.abs(effectivePos - committedSeekOriginMs) &&
+                        kotlin.math.abs(effectivePos - committed) <= REPLAY_SEEK_LANDING_TOLERANCE_MS
+                    ) {
+                        // The player has landed closer to the requested keyframe than the pre-seek origin;
+                        // hand the clock back right away instead of freezing the bar.
+                        committedSeekTargetMs = null
+                        committedSeekDispatched = false
+                        seekSettleJob?.cancel()
+                        replayClock.value = effectivePos
+                    }
+                }
             }
         }
         // The guide renders presentation/target only; live position ticks (500ms) embedded in
@@ -909,7 +1035,12 @@ internal class CleanLiveGuidePlaybackViewModel private constructor(
         // frame evidence below still consumes the raw snapshot.
         mutableState.value = CleanLiveGuidePlaybackState.Ready(
             target = target,
-            snapshot = snapshot.copy(positionMs = 0L, bufferedPositionMs = 0L),
+            snapshot = snapshot.copy(
+                positionMs = 0L,
+                bufferedPositionMs = 0L,
+                durationMs = publishedDurationMs,
+                seekable = publishedSeekable,
+            ),
             presentation = LivePlaybackUiPresenter.present(snapshot),
             sessionProfile = sessionProfile,
         )

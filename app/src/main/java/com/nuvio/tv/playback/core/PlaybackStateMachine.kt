@@ -907,6 +907,7 @@ object PlaybackStateMachine {
             snapshot = state.snapshot.copy(
                 state = PlaybackState.SELECTING_GRAPH,
                 requestSummary = event.summary,
+                delivery = event.evidence.delivery?.value,
             ),
         )
         return transition(
@@ -933,7 +934,10 @@ object PlaybackStateMachine {
             state.copy(
                 request = event.request,
                 evidence = event.evidence,
-                snapshot = state.snapshot.copy(requestSummary = event.summary),
+                snapshot = state.snapshot.copy(
+                    requestSummary = event.summary,
+                    delivery = event.evidence.delivery?.value,
+                ),
             ),
         )
     }
@@ -946,7 +950,10 @@ object PlaybackStateMachine {
         val updated = state.copy(
             request = event.request,
             evidence = event.evidence,
-            snapshot = state.snapshot.copy(requestSummary = event.summary),
+            snapshot = state.snapshot.copy(
+                requestSummary = event.summary,
+                delivery = event.evidence.delivery?.value,
+            ),
         )
         return transition(
             updated,

@@ -116,16 +116,27 @@ enum class ProviderSourceType { XTREAM, M3U, STALKER }
 class ProviderCatchUpWindow(
     val startEpochMs: Long,
     val endEpochMs: Long,
+    val seekOffsetMs: Long = 0L,
 ) {
     init {
         require(startEpochMs >= 0) { "Catch-up start must not be negative" }
         require(endEpochMs > startEpochMs) { "Catch-up end must be after start" }
+        require(seekOffsetMs >= 0 && startEpochMs + seekOffsetMs < endEpochMs) {
+            "Catch-up seek offset must stay inside window"
+        }
     }
 
     override fun equals(other: Any?): Boolean = other is ProviderCatchUpWindow &&
-        startEpochMs == other.startEpochMs && endEpochMs == other.endEpochMs
+        startEpochMs == other.startEpochMs &&
+        endEpochMs == other.endEpochMs &&
+        seekOffsetMs == other.seekOffsetMs
 
-    override fun hashCode(): Int = 31 * startEpochMs.hashCode() + endEpochMs.hashCode()
+    override fun hashCode(): Int {
+        var result = startEpochMs.hashCode()
+        result = 31 * result + endEpochMs.hashCode()
+        result = 31 * result + seekOffsetMs.hashCode()
+        return result
+    }
     override fun toString(): String = "ProviderCatchUpWindow(hasBounds=true)"
 }
 
@@ -1047,6 +1058,7 @@ data class PlaybackSnapshot(
     val statusCode: PlaybackStatusCode? = null,
     val previewAvailability: PreviewAvailability = PreviewAvailability.Unknown,
     val streamAvailability: StreamAvailability = StreamAvailability.Unknown,
+    val delivery: DeliveryType? = null,
 )
 
 enum class PlaybackStatusCode { RESOLVING, STARTING, BUFFERING, RECONNECTING, HANDING_OFF, STOPPED }

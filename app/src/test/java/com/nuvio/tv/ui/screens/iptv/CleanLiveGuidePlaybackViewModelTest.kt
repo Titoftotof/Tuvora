@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStore
 import com.nuvio.tv.playback.core.ContentType
+import com.nuvio.tv.playback.core.DeliveryType
 import com.nuvio.tv.playback.core.PlaybackProfileId
 import com.nuvio.tv.playback.core.PlaybackProgressEvidence
 import com.nuvio.tv.playback.core.PlaybackSnapshot
@@ -171,6 +172,87 @@ class CleanLiveGuidePlaybackViewModelTest {
         assertEquals(22_000L, vm.replayPositionMs.value)
         assertTrue("pause" in fixture.operations)
         assertFalse("resume" in fixture.operations)
+        vm.releaseBeforeExit()
+    }
+
+    @Test
+    fun `raw TS replay out-of-buffer scrub retunes timeshift URL while preserving timeline and in-buffer seek stays native`() = runTest {
+        val fixture = fixture(ownerDispatcher = StandardTestDispatcher(testScheduler))
+        val vm = fixture.viewModel
+        val host = fixture.firstHost
+        vm.attach(fixture.initial.contentId, fixture.activity, fixture.lifecycle, fixture.owner)
+        val live = fixture.initial.selection
+        val oneHourReplay = ProviderPlaybackSelection(
+            sourceType = ProviderSourceType.XTREAM,
+            accountId = live.accountId,
+            itemId = live.itemId,
+            contentKey = live.contentKey,
+            contentType = ContentType.CATCH_UP,
+            catchUpWindow = ProviderCatchUpWindow(1_700_000_000_000L, 1_700_003_600_000L),
+        )
+        vm.requestTuneCatchUp(oneHourReplay, "Replay", null, fixture.activity, fixture.lifecycle, fixture.owner)
+        advanceUntilIdle()
+        val initialGen = host.snapshot.value.generation
+        host.snapshotFlow.value = host.snapshot.value.copy(
+            state = PlaybackState.PLAYING,
+            playWhenReady = true,
+            isPlaying = true,
+            positionMs = 10_000L,
+            bufferedPositionMs = 35_000L,
+            durationMs = 3_600_000L,
+            seekable = true,
+            delivery = DeliveryType.RAW_TRANSPORT_STREAM,
+        )
+        runCurrent()
+
+        // In-buffer +10s stays native.
+        vm.requestSeekBy(10_000L)
+        advanceUntilIdle()
+        assertEquals(listOf(20_000L), host.seekPositions)
+        assertEquals(1, host.zapSelections.size)
+
+        // Out-of-buffer +10m triggers a timeshift retune at 10:00 (600_000 ms).
+        host.snapshotFlow.value = host.snapshot.value.copy(positionMs = 20_000L, bufferedPositionMs = 35_000L)
+        runCurrent()
+        vm.requestPreviewSeekBy(600_000L)
+        vm.requestCommitPreviewSeek()
+        advanceUntilIdle()
+
+        assertEquals(2, host.zapSelections.size)
+        assertEquals(600_000L, host.zapSelections.last().catchUpWindow?.seekOffsetMs)
+        assertEquals(listOf(20_000L), host.seekPositions)
+        assertEquals(600_000L, vm.replayPositionMs.value)
+        val inFlight = vm.state.value as CleanLiveGuidePlaybackState.Ready
+        assertEquals(3_600_000L, inFlight.snapshot.durationMs)
+        assertTrue(inFlight.snapshot.seekable)
+
+        // Once the shifted stream plays from local 5s with 50m remaining, timeline reports 10:05 / 60:00.
+        host.snapshotFlow.value = host.snapshot.value.copy(
+            generation = initialGen + 1,
+            state = PlaybackState.PLAYING,
+            playWhenReady = true,
+            isPlaying = true,
+            positionMs = 5_000L,
+            bufferedPositionMs = 25_000L,
+            durationMs = 3_000_000L,
+            seekable = true,
+            delivery = DeliveryType.RAW_TRANSPORT_STREAM,
+        )
+        runCurrent()
+        assertEquals(605_000L, vm.replayPositionMs.value)
+        val ready = vm.state.value as CleanLiveGuidePlaybackState.Ready
+        assertEquals(3_600_000L, ready.snapshot.durationMs)
+        assertTrue(ready.snapshot.seekable)
+
+        // While paused, another out-of-buffer scrub retunes to the requested minute and preserves pause.
+        host.snapshotFlow.value = host.snapshot.value.copy(playWhenReady = false, isPlaying = false)
+        runCurrent()
+        vm.requestPreviewSeekBy(300_000L)
+        vm.requestCommitPreviewSeek()
+        advanceUntilIdle()
+        assertEquals(3, host.zapSelections.size)
+        assertEquals(900_000L, host.zapSelections.last().catchUpWindow?.seekOffsetMs)
+        assertTrue("pause" in fixture.operations)
         vm.releaseBeforeExit()
     }
 
@@ -951,8 +1033,9 @@ class CleanLiveGuidePlaybackViewModelTest {
 
         private fun advance(profile: SessionProfile): Long {
             val generation = snapshotFlow.value.generation + 1
-            snapshotFlow.value = snapshotFlow.value.copy(
+            snapshotFlow.value = PlaybackSnapshot(
                 generation = generation,
+                state = PlaybackState.RESOLVING,
                 profile = profile,
                 progress = PlaybackProgressEvidence(),
             )

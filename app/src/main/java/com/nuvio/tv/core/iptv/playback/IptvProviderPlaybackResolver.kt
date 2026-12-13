@@ -214,13 +214,14 @@ class IptvProviderPlaybackResolver internal constructor(
             return unavailable(deterministic = true)
         }
         val window = selection.catchUpWindow ?: return unavailable(deterministic = true)
+        val effectiveStartMs = window.startEpochMs + window.seekOffsetMs
         val request = CatchUpDialectWalk.Request(
             accountId = account.id,
             baseUrl = activeServer(account).baseUrl,
             username = account.username,
             password = account.password,
             streamId = streamId,
-            startMs = window.startEpochMs,
+            startMs = effectiveStartMs,
             endMs = window.endEpochMs,
             preferM3u8 = account.preferM3u8CatchUp,
             // B117: panel-local start (measured clock pair + manual correction), as the guide's replays.
@@ -426,10 +427,11 @@ class IptvProviderPlaybackResolver internal constructor(
         private val contentKey = selection.contentKey.value
         private val start = selection.catchUpWindow?.startEpochMs
         private val end = selection.catchUpWindow?.endEpochMs
+        private val seekOffset = selection.catchUpWindow?.seekOffsetMs
 
         override fun equals(other: Any?): Boolean = other is CatchUpSelectionKey &&
             accountId == other.accountId && itemId == other.itemId && contentKey == other.contentKey &&
-            start == other.start && end == other.end
+            start == other.start && end == other.end && seekOffset == other.seekOffset
 
         override fun hashCode(): Int {
             var result = accountId.hashCode()
@@ -437,6 +439,7 @@ class IptvProviderPlaybackResolver internal constructor(
             result = 31 * result + contentKey.hashCode()
             result = 31 * result + (start?.hashCode() ?: 0)
             result = 31 * result + (end?.hashCode() ?: 0)
+            result = 31 * result + (seekOffset?.hashCode() ?: 0)
             return result
         }
         override fun toString(): String = "CatchUpSelectionKey([REDACTED])"
