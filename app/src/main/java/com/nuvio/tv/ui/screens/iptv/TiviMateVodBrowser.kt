@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -289,7 +290,26 @@ private fun TiviMateVodBrowserContent(
         activeCategoryId?.let { uiState.itemsByCategory[it] }.orEmpty()
     }
     val items = remember(rawItems) { rawItems.distinctBy { it.cardId } }
+    // Start at category selection, including the debounce. Count the first non-empty draw
+    // once, even when poster enrichment or pagination changes the list afterwards.
+    val gridTiming = if (com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && !isSearchSelected && activeCategoryId != null) {
+        remember(uiState.selectedAccountId, uiState.section, activeCategoryId, uiState.vodSortOrder, uiState.catalogueGeneration) {
+            val started = System.nanoTime()
+            val section = uiState.section
+            val cached = rawItems.isNotEmpty()
+            var reported = false
+            Modifier.drawWithContent {
+                drawContent()
+                if (!reported) {
+                    reported = true
+                    val elapsed = (System.nanoTime() - started) / 1_000_000
+                    android.util.Log.d("VodPerf", "grid section=$section cached=$cached drawMs=$elapsed")
+                }
+            }
+        }
+    } else Modifier
     val hasMore = !isSearchSelected && activeCategoryId?.let { uiState.hasMoreByCategory[it] == true } == true
+    val knownTotalCount = if (isSearchSelected) items.size else activeCategoryId?.let { uiState.totalCountByCategory[it] }
     val searchLoadStatus = rememberEffectiveLoadStatus(uiState.vodSearchLoad)
     val loaded = if (isSearchSelected) {
         uiState.vodSearchQuery.isBlank() ||
@@ -672,7 +692,8 @@ private fun TiviMateVodBrowserContent(
                 accountName = accountName,
                 categoryName = activeCategory?.name.orEmpty(),
                 focusedIndexState = focusedItemIndexState,
-                totalCount = items.size,
+                loadedCount = items.size,
+                knownTotalCount = knownTotalCount,
                 hasMore = hasMore,
                 inGrid = inGrid,
                 modifier = Modifier
@@ -734,6 +755,7 @@ private fun TiviMateVodBrowserContent(
                             state = gridState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(gridTiming)
                                 .focusRequester(gridContainerFocus)
                                 .then(
                                     if (inGrid) {
@@ -1644,42 +1666,65 @@ internal fun vodSortLabel(order: VodSortOrder): String = when (order) {
     VodSortOrder.RELEASE_YEAR -> stringResource(R.string.iptv_vod_sort_year)
 }
 
+internal fun vodCategoryCounterLabel(
+    focusedZeroBasedIndex: Int,
+    loadedCount: Int,
+    knownTotalCount: Int?,
+    hasMore: Boolean,
+): String? {
+    if (loadedCount <= 0) return null
+    val totalCount = knownTotalCount?.coerceAtLeast(loadedCount) ?: loadedCount
+    val focusedIndex = (focusedZeroBasedIndex + 1).coerceIn(1, totalCount)
+    val totalLabel = if (knownTotalCount == null && hasMore) "$totalCount+" else "$totalCount"
+    return "$focusedIndex / $totalLabel"
+}
+
 @Composable
 private fun VodCategoryStrip(
     accountName: String,
     categoryName: String,
     focusedIndexState: IntState,
-    totalCount: Int,
+    loadedCount: Int,
+    knownTotalCount: Int?,
     hasMore: Boolean,
     inGrid: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val focusedIndex = if (totalCount == 0) 0 else (focusedIndexState.intValue + 1).coerceIn(1, totalCount)
+    val counterLabel = vodCategoryCounterLabel(
+        focusedZeroBasedIndex = focusedIndexState.intValue,
+        loadedCount = loadedCount,
+        knownTotalCount = knownTotalCount,
+        hasMore = hasMore,
+    )
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = categoryName.ifBlank { accountName },
-            style = MaterialTheme.typography.titleSmall,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = TiviMateStyle.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (categoryName.isNotBlank() && accountName.isNotBlank()) {
-            Spacer(Modifier.width(8.dp))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = "•  $accountName",
-                style = MaterialTheme.typography.labelMedium,
-                color = TiviMateStyle.TextMuted,
+                text = categoryName.ifBlank { accountName },
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TiviMateStyle.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
+            if (categoryName.isNotBlank() && accountName.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "•  $accountName",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TiviMateStyle.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
         Text(
             text = stringResource(
                 if (inGrid) R.string.iptv_vod_hint_grid else R.string.iptv_vod_hint_categories,
@@ -1688,11 +1733,10 @@ private fun VodCategoryStrip(
             color = TiviMateStyle.TextMuted,
             maxLines = 1,
         )
-        if (totalCount > 0) {
+        if (counterLabel != null) {
             Spacer(Modifier.width(12.dp))
-            val totalLabel = if (hasMore) "$totalCount+" else "$totalCount"
             Text(
-                text = "$focusedIndex / $totalLabel",
+                text = counterLabel,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = TiviMateStyle.TextPrimary,

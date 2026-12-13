@@ -23,6 +23,21 @@ object LiveFreezeFramePolicy {
         CLEARED,
     }
 
+    /** Why the engine is tearing the picture down, as only the engine knows it at its boundary. */
+    enum class Interruption {
+        /** Reconnect, recovery, engine handoff, suspend or a full release: the same channel returns. */
+        SAME_CHANNEL,
+
+        /** The source is replaced by another channel (the session's REPLACE_REQUEST release). */
+        CHANNEL_CHANGE,
+    }
+
+    /**
+     * A channel change must never capture or hold the outgoing channel's picture onto the new
+     * channel; every same-channel interruption captures and holds as before.
+     */
+    fun holdsFrameAcross(interruption: Interruption): Boolean = interruption == Interruption.SAME_CHANNEL
+
     fun overlay(snapshot: PlaybackSnapshot): Overlay = when {
         // STOPPED is also a suspend (Home, then back): hold the frame for the resume. Really leaving
         // disposes the host, which removes the frame with it.

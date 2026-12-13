@@ -13,6 +13,7 @@ import com.nuvio.tv.playback.core.AudioMode
 import com.nuvio.tv.playback.core.BufferingPreference
 import com.nuvio.tv.playback.core.CrossHostAuthorization
 import com.nuvio.tv.playback.core.ContainerType
+import com.nuvio.tv.playback.core.ContentType
 import com.nuvio.tv.playback.core.DecoderPreference
 import com.nuvio.tv.playback.core.DecoderMode
 import com.nuvio.tv.playback.core.DnsPolicy
@@ -54,13 +55,14 @@ internal data class Media3AdapterPlan(
     val normalization: Boolean,
     val audioDelayMs: Long,
     val subtitleDelayMs: Long,
+    val live: Boolean = false,
 ) {
     /** Never expose provider URLs, request headers, cookies, proxy material, or DRM secrets. */
     override fun toString(): String =
         "Media3AdapterPlan(request=$request, tracks=$tracks, buffer=$buffer, " +
             "decoderMode=$decoderMode, decoderFallback=$decoderFallback, audioMode=$audioMode, " +
             "audioOutput=$audioOutput, skipSilence=$skipSilence, downmixToStereo=$downmixToStereo, " +
-            "normalization=$normalization, audioDelayMs=$audioDelayMs, subtitleDelayMs=$subtitleDelayMs)"
+            "normalization=$normalization, audioDelayMs=$audioDelayMs, subtitleDelayMs=$subtitleDelayMs, live=$live)"
 }
 
 internal data class Media3NetworkPlan(
@@ -212,6 +214,7 @@ internal object Media3AdapterPlanFactory {
             normalization = requirements.audioNormalization && requirements.pcmProcessingAllowed,
             audioDelayMs = requirements.audioDelayMs,
             subtitleDelayMs = requirements.subtitleDelayMs,
+            live = request.contentType == ContentType.LIVE,
         )
     }
 

@@ -212,7 +212,8 @@ internal class CleanLiveSurfaceCoordinator(
                     is PlaybackResult.Failure -> result
                     is PlaybackResult.Success -> PlaybackResult.Success(
                         object : Media3SurfaceLease by result.value {
-                            override suspend fun freezeForTransition() = captureForTransition(slot, secure)
+                            override suspend fun freezeForTransition(interruption: LiveFreezeFramePolicy.Interruption) =
+                                captureForTransition(slot, interruption, secure)
                         },
                     )
                 }
@@ -321,7 +322,15 @@ internal class CleanLiveSurfaceCoordinator(
         }
     }
 
-    private suspend fun captureForTransition(slot: SurfaceSlot, secure: Boolean = false) = withContext(mainDispatcher) {
+    private suspend fun captureForTransition(
+        slot: SurfaceSlot,
+        interruption: LiveFreezeFramePolicy.Interruption = LiveFreezeFramePolicy.Interruption.SAME_CHANNEL,
+        secure: Boolean = false,
+    ) = withContext(mainDispatcher) {
+        if (!LiveFreezeFramePolicy.holdsFrameAcross(interruption)) {
+            dropHeldFrame()
+            return@withContext
+        }
         if (current !== slot || slot.released || secure) return@withContext
         // Reading a 4K decoder surface can block its buffer queue for over a second on Amlogic.
         // Do this only at an interruption boundary, never on a timer during moving playback.
@@ -333,6 +342,15 @@ internal class CleanLiveSurfaceCoordinator(
             // A best-effort picture must never prevent decoder teardown.
         }
         presentFreezeFrame(LiveFreezeFramePolicy.Overlay.FROZEN)
+    }
+
+    /** A channel change: the old channel's picture can never be shown again; its bitmap is reused. */
+    private fun dropHeldFrame() {
+        freezeView?.visibility = View.GONE
+        freezeView?.setImageDrawable(null)
+        shownFrame = null
+        frozenFrame?.let { spareFrame = it }
+        frozenFrame = null
     }
 
     /** Shows, dims, hides or drops the freeze frame above the surface (never below a new surface). */
@@ -549,7 +567,8 @@ internal class CleanLiveSurfaceCoordinator(
         private val slot: SurfaceSlot,
         override val surface: Surface,
     ) : MpvSurfaceLease {
-        override suspend fun freezeForTransition() = captureForTransition(slot)
+        override suspend fun freezeForTransition(interruption: LiveFreezeFramePolicy.Interruption) =
+            captureForTransition(slot, interruption)
         override val mode: SurfaceMode = slot.mode
         override val secure: Boolean = false
         private var state = MpvLeaseState.ACQUIRED

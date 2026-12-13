@@ -183,4 +183,51 @@ class EpgChannelMapperTest {
         val idx = EpgChannelIndex.build(listOf("tennis.us" to listOf("Tennis Channel", "Tennis Channel +1")))
         assertEquals("tennis.us", idx.match("USA: Tennis Channel", null)?.epgId)
     }
+
+    // --- country-aware disambiguation & fast lead candidates ---
+
+    @Test
+    fun `country label picks the matching country alternate when multiple countries share a name`() {
+        val idx = EpgChannelIndex.build(
+            listOf(
+                "TV1.bg" to listOf("TV1"),
+                "TV1.fr" to listOf("TV1"),
+                "TV1.uk" to listOf("TV1"),
+            )
+        )
+        assertEquals("tv1.fr", idx.match("FR | TV1 FHD", null)?.epgId)
+        assertEquals("tv1.fr", idx.match("FRA: TV1 HD", null)?.epgId)
+        assertEquals("tv1.uk", idx.match("UKSD TV1", null)?.epgId)
+        // Without a country prefix, tvg-id suffix still disambiguates.
+        assertEquals("tv1.fr", idx.match("TV1 HD", "tv1.hd.fr")?.epgId)
+        // Without any country hint, the first-indexed guide channel wins.
+        assertEquals("tv1.bg", idx.match("TV1", null)?.epgId)
+    }
+
+    @Test
+    fun `country aliases canonicalize gb-uk, usa-us, fra-fr, and ger-de`() {
+        assertEquals("uk", EpgNorm.idCountry("BBC1.gb"))
+        assertEquals("us", EpgNorm.leadCountry("USA | ESPN HD"))
+        assertEquals("fr", EpgNorm.leadCountry("FRA: TF1"))
+        assertEquals("de", EpgNorm.leadCountry("GER FHD: ZDF"))
+        assertNull(EpgNorm.idCountry("channel.com"))
+    }
+
+    @Test
+    fun `coreLeadCandidates contains the first token of coreNorm`() {
+        val names = listOf(
+            "UK FHD : BBC One",
+            "UKSD MTV HITS",
+            "FR | TF1 Séries Films HD",
+            "U&Dave",
+        )
+        for (name in names) {
+            val lead = EpgNorm.coreNorm(name).substringBefore(' ')
+            assertEquals(
+                "lead '$lead' for '$name' must be in coreLeadCandidates",
+                true,
+                lead in EpgNorm.coreLeadCandidates(name),
+            )
+        }
+    }
 }

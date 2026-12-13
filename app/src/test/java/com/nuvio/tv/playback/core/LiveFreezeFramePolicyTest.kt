@@ -82,6 +82,12 @@ class LiveFreezeFramePolicyTest {
         assertEquals(LiveFreezeFramePolicy.Overlay.HIDDEN, policy.overlay(paused))
     }
 
+    @Test
+    fun `same channel interruptions hold the frame while channel changes drop it`() {
+        assertTrue(policy.holdsFrameAcross(LiveFreezeFramePolicy.Interruption.SAME_CHANNEL))
+        assertFalse(policy.holdsFrameAcross(LiveFreezeFramePolicy.Interruption.CHANNEL_CHANGE))
+    }
+
     private fun snapshot(
         state: PlaybackState,
         generation: Long,

@@ -117,6 +117,8 @@ data class XtreamHubUiState(
     val itemsByCategory: Map<String, List<XtreamHubItem>> = emptyMap(),
     /** categoryId -> more rows exist past the loaded window (item 5). */
     val hasMoreByCategory: Map<String, Boolean> = emptyMap(),
+    /** categoryId -> known exact total rows in the category (sort-order independent). */
+    val totalCountByCategory: Map<String, Int> = emptyMap(),
     /** The category-list load. Entered only through [BoundedLoad], so it always ends (see that file). */
     val categoriesLoad: LoadStatus = LoadStatus.Idle,
     /**
@@ -155,6 +157,15 @@ data class XtreamHubUiState(
  * 10k-item category as one List.
  */
 private const val PAGE_SIZE = 400
+private const val INITIAL_VOD_PAGE_SIZE = 80
+
+/** Only for the local Xtream index. The extra row is a lookahead, never a displayed item. */
+internal class IndexedHubWindow(section: XtreamSection, offset: Int) {
+    private val size = if (section != XtreamSection.LIVE && offset == 0) INITIAL_VOD_PAGE_SIZE else PAGE_SIZE
+    val queryLimit = size + 1
+
+    fun <T> split(rows: List<T>): Pair<List<T>, Boolean> = rows.take(size) to (rows.size > size)
+}
 
 /** How many category fetches may be in flight (fetching + parsing) at the same time. */
 private const val MAX_CONCURRENT_CATEGORY_LOADS = 3
@@ -262,6 +273,7 @@ class XtreamHubViewModel @Inject constructor(
             size > MAX_LOADED_CATEGORIES
     }
     private val hasMoreCache = mutableMapOf<String, Boolean>()
+    private val totalCountCache = mutableMapOf<String, Int>()
 
     // A single category can be tens of MB of JSON on a real panel, so the row lookahead must never
     // turn into a fan-out: at most MAX_CONCURRENT_CATEGORY_LOADS responses are ever being fetched
@@ -426,6 +438,8 @@ class XtreamHubViewModel @Inject constructor(
                 section = section,
                 categories = emptyList(),
                 itemsByCategory = emptyMap(),
+                hasMoreByCategory = emptyMap(),
+                totalCountByCategory = emptyMap(),
                 rowLoads = emptyMap(),
                 vodSearchQuery = "",
                 vodSearchResults = emptyList(),
@@ -441,6 +455,12 @@ class XtreamHubViewModel @Inject constructor(
 
     private fun itemsCacheKey(accountId: String, section: XtreamSection, sortOrder: VodSortOrder, categoryId: String): String =
         "$accountId|$section|${effectiveSortOrder(section, sortOrder).name}|$categoryId"
+
+    private fun totalCountCacheKey(accountId: String, section: XtreamSection, categoryId: String): String =
+        "$accountId|$section|$categoryId"
+
+    private fun cachedTotalCounts(accountId: String, section: XtreamSection, categoryIds: Iterable<String>): Map<String, Int> =
+        categoryIds.mapNotNull { catId -> totalCountCache[totalCountCacheKey(accountId, section, catId)]?.let { catId to it } }.toMap()
 
     fun setVodSortOrder(order: VodSortOrder) {
         val current = _uiState.value
@@ -462,6 +482,11 @@ class XtreamHubViewModel @Inject constructor(
         } else {
             emptyMap()
         }
+        val cachedTotals = if (acc != null && section != XtreamSection.LIVE) {
+            cachedTotalCounts(acc.id, section, current.categories.map { it.id })
+        } else {
+            emptyMap()
+        }
         val sortedSearchResults = if (current.vodSearchResults.size > 1) {
             sortVodItems(current.vodSearchResults, order)
         } else {
@@ -472,6 +497,7 @@ class XtreamHubViewModel @Inject constructor(
                 vodSortOrder = order,
                 itemsByCategory = cachedItems,
                 hasMoreByCategory = cachedHasMore,
+                totalCountByCategory = cachedTotals,
                 rowLoads = cachedItems.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                 vodSearchResults = sortedSearchResults,
             )
@@ -491,12 +517,14 @@ class XtreamHubViewModel @Inject constructor(
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
             val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
+            val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
             _uiState.update {
                 it.copy(
                     section = section,
                     categories = visible,
                     itemsByCategory = items,
                     hasMoreByCategory = hasMore,
+                    totalCountByCategory = totalCounts,
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
                     vodSearchQuery = "",
@@ -514,6 +542,7 @@ class XtreamHubViewModel @Inject constructor(
                 categories = emptyList(),
                 itemsByCategory = emptyMap(),
                 hasMoreByCategory = emptyMap(),
+                totalCountByCategory = emptyMap(),
                 rowLoads = emptyMap(),
                 vodSearchQuery = "",
                 vodSearchResults = emptyList(),
@@ -951,8 +980,9 @@ class XtreamHubViewModel @Inject constructor(
         categoriesCache.keys.removeAll { it.startsWith("$accountId|") }
         itemsCache.keys.removeAll { it.startsWith("$accountId|") }
         hasMoreCache.keys.removeAll { it.startsWith("$accountId|") }
+        totalCountCache.keys.removeAll { it.startsWith("$accountId|") }
         if (_uiState.value.selectedAccountId == accountId) {
-            _uiState.update { it.copy(catalogueGeneration = it.catalogueGeneration + 1L, itemsByCategory = emptyMap(), rowLoads = emptyMap(), hasMoreByCategory = emptyMap()) }
+            _uiState.update { it.copy(catalogueGeneration = it.catalogueGeneration + 1L, itemsByCategory = emptyMap(), rowLoads = emptyMap(), hasMoreByCategory = emptyMap(), totalCountByCategory = emptyMap()) }
             loadCategories()
         }
     }
@@ -972,6 +1002,7 @@ class XtreamHubViewModel @Inject constructor(
             categoriesCache.keys.removeAll { it.startsWith("${acc.id}|") }
             itemsCache.keys.removeAll { it.startsWith("${acc.id}|") }
             hasMoreCache.keys.removeAll { it.startsWith("${acc.id}|") }
+            totalCountCache.keys.removeAll { it.startsWith("${acc.id}|") }
             cacheCheckedAt[acc.id] = System.currentTimeMillis()
         }
         // A file playlist synced from another device has no local copy (file contents don't
@@ -979,7 +1010,8 @@ class XtreamHubViewModel @Inject constructor(
         if (acc.isM3UFile() && !fileStore.exists(acc.id)) {
             _uiState.update {
                 it.copy(
-                    categories = emptyList(), itemsByCategory = emptyMap(), categoriesLoad = LoadStatus.Failed(timedOut = false),
+                    categories = emptyList(), itemsByCategory = emptyMap(), hasMoreByCategory = emptyMap(), totalCountByCategory = emptyMap(),
+                    categoriesLoad = LoadStatus.Failed(timedOut = false),
                     error = context.getString(R.string.iptv_hub_error_file_missing)
                 )
             }
@@ -987,7 +1019,7 @@ class XtreamHubViewModel @Inject constructor(
         }
         // Disabled content type: hidden section, and its data is never fetched.
         if (!acc.typeEnabled(section.typeKey)) {
-            _uiState.update { it.copy(categories = emptyList(), itemsByCategory = emptyMap(), categoriesLoad = LoadStatus.Idle, error = null) }
+            _uiState.update { it.copy(categories = emptyList(), itemsByCategory = emptyMap(), hasMoreByCategory = emptyMap(), totalCountByCategory = emptyMap(), categoriesLoad = LoadStatus.Idle, error = null) }
             return
         }
         // Live TV is the guide (XtreamLiveGuideViewModel), which loads its own category column. Fetching the
@@ -1004,9 +1036,10 @@ class XtreamHubViewModel @Inject constructor(
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
             val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
+            val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
             _uiState.update {
                 it.copy(
-                    categories = visible, itemsByCategory = items, hasMoreByCategory = hasMore,
+                    categories = visible, itemsByCategory = items, hasMoreByCategory = hasMore, totalCountByCategory = totalCounts,
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded, error = null,
                 )
@@ -1113,10 +1146,12 @@ class XtreamHubViewModel @Inject constructor(
         // Cache hit: restore items instantly without a network round-trip.
         itemsCache[key]?.let { cached ->
             if (categoryId !in _uiState.value.itemsByCategory) {
+                val cachedTotal = totalCountCache[totalCountCacheKey(acc.id, section, categoryId)]
                 _uiState.update {
                     it.copy(
                         itemsByCategory = it.itemsByCategory + (categoryId to cached),
                         hasMoreByCategory = it.hasMoreByCategory + (categoryId to (hasMoreCache[key] == true)),
+                        totalCountByCategory = cachedTotal?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
                         rowLoads = it.rowLoads + (categoryId to if (cached.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded),
                     )
                 }
@@ -1172,7 +1207,7 @@ class XtreamHubViewModel @Inject constructor(
                 val existing = itemsCache[key].orEmpty()
                 val offset = existing.size
                 // Bounded like the row's first window; a stalled page just ends paging for now.
-                val (more, hasMore) = BoundedLoad.run(LoadSurface.HUB_ROW) {
+                val window = BoundedLoad.run(LoadSurface.HUB_ROW) {
                     fetchWindow(acc, section, sortOrder, categoryId, offset)
                 }.valueOrNull() ?: return@launch
                 // Dedup + no-progress guard. The row triggers loadMore as focus nears its end, so a
@@ -1182,16 +1217,22 @@ class XtreamHubViewModel @Inject constructor(
                 // a window that adds nothing new ends paging.
                 if (catalogEpoch(acc.id) != epoch) return@launch
                 val seen = existing.mapTo(HashSet(existing.size)) { it.cardId }
-                val fresh = more.filter { it.cardId !in seen }
+                val fresh = window.items.filter { it.cardId !in seen }
                 val merged = existing + fresh
                 itemsCache[key] = merged
-                val stillMore = hasMore && fresh.isNotEmpty()
+                val stillMore = window.hasMore && fresh.isNotEmpty()
                 hasMoreCache[key] = stillMore
+                val countKey = totalCountCacheKey(acc.id, section, categoryId)
+                val resolvedTotal = window.totalCount
+                    ?: totalCountCache[countKey]
+                    ?: if (!stillMore && !window.hasMore) merged.size else null
+                if (resolvedTotal != null) totalCountCache[countKey] = resolvedTotal
                 if (isCurrent(acc.id, section, sortOrder)) {
                     _uiState.update {
                         it.copy(
                             itemsByCategory = it.itemsByCategory + (categoryId to merged),
                             hasMoreByCategory = it.hasMoreByCategory + (categoryId to stillMore),
+                            totalCountByCategory = resolvedTotal?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
                         )
                     }
                 }
@@ -1208,6 +1249,12 @@ class XtreamHubViewModel @Inject constructor(
      *  - M3U + the Stalker live lineup: paged reads over IptvContentDb.
      *  - Stalker VOD/series: the portal's bounded page (70) — the protocol's own window.
      */
+    private data class CategoryWindow(
+        val items: List<XtreamHubItem>,
+        val hasMore: Boolean,
+        val totalCount: Int? = null,
+    )
+
     private suspend fun fetchWindow(
         acc: XtreamAccount,
         section: XtreamSection,
@@ -1215,18 +1262,16 @@ class XtreamHubViewModel @Inject constructor(
         categoryId: String,
         offset: Int,
         prefetch: Boolean = false,
-    ): Pair<List<XtreamHubItem>, Boolean> {
+    ): CategoryWindow {
         if (acc.isXtream() && matchIndex.builtAt(acc.id, section.matchKind) != null) {
             val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
-            val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, PAGE_SIZE + 1, sortOrder)
-            val page = rows.take(PAGE_SIZE)
-            // Panels that ship no icons in the bulk list (or rows indexed before artwork was
-            // known) get filled lazily: ask get_vod_info per null row, in list order, while the
-            // user is on this window. Results land in the DB + patch in via posterUpdates.
-            page.filter { it.poster == null }.map { it.sid }
-                .takeIf { it.isNotEmpty() }
-                ?.let { posterEnricher.enqueue(acc, section.matchKind, it, prioritize = !prefetch) }
-            val items = page.map { r ->
+            val measure = com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && section != XtreamSection.LIVE
+            val started = if (measure) System.nanoTime() else 0L
+            val window = IndexedHubWindow(section, offset)
+            val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, window.queryLimit, sortOrder)
+            val fetched = if (measure) System.nanoTime() else 0L
+            val (page, hasMore) = window.split(rows)
+            fun mapPage() = page.map { r ->
                 when (section) {
                     XtreamSection.LIVE -> {
                         val id = XtreamItemRegistry.liveId(acc.id, r.sid)
@@ -1270,7 +1315,34 @@ class XtreamHubViewModel @Inject constructor(
                     }
                 }
             }
-            return items to (rows.size > PAGE_SIZE)
+            val items = if (section == XtreamSection.LIVE) {
+                mapPage()
+            } else {
+                kotlinx.coroutines.withContext(Dispatchers.Default) { mapPage() }
+            }
+            val countKey = totalCountCacheKey(acc.id, section, categoryId)
+            val totalCount = if (section == XtreamSection.LIVE || offset > 0) {
+                totalCountCache[countKey]
+            } else if (!hasMore) {
+                items.size
+            } else {
+                totalCountCache[countKey] ?: matchIndex.countFor(acc.id, section.matchKind, categoryId)
+            }
+            // Panels that ship no icons in the bulk list (or rows indexed before artwork was
+            // known) get filled lazily: ask get_vod_info per null row, in list order, while the
+            // user is on this window. Results land in the DB + patch in via posterUpdates.
+            page.filter { it.poster == null }.map { it.sid }
+                .takeIf { it.isNotEmpty() }
+                ?.let { posterEnricher.enqueue(acc, section.matchKind, it, prioritize = !prefetch) }
+            if (measure) {
+                val mapped = System.nanoTime()
+                android.util.Log.d(
+                    "VodPerf",
+                    "page section=$section offset=$offset count=${items.size} total=$totalCount prefetch=$prefetch " +
+                        "readMs=${(fetched - started) / 1_000_000} mapMs=${(mapped - fetched) / 1_000_000}",
+                )
+            }
+            return CategoryWindow(items, hasMore, totalCount)
         }
         if (acc.sourceType == XtreamAccount.SOURCE_STALKER && section == XtreamSection.LIVE) {
             val rows = clientFactory.stalker().liveChannelsPage(acc, categoryId, offset, PAGE_SIZE + 1)
@@ -1286,13 +1358,14 @@ class XtreamHubViewModel @Inject constructor(
                 )
                 XtreamHubItem(id, ch.name, ch.logo, isLive = true, contentId = id, streamUrl = ch.streamUrl)
             }
-            return items to (rows.size > PAGE_SIZE)
+            return CategoryWindow(items, rows.size > PAGE_SIZE)
         }
         if (acc.isM3UBacked()) {
+            val countKey = totalCountCacheKey(acc.id, section, categoryId)
             return when (section) {
                 XtreamSection.LIVE -> contentDb.pageChannels(acc.id, categoryId, offset, PAGE_SIZE + 1).let { rows ->
                     val page = rows.take(PAGE_SIZE)
-                    page.map { r ->
+                    val items = page.map { r ->
                         val id = XtreamItemRegistry.liveId(acc.id, r.sid)
                         registry.register(
                             XtreamResolvedItem(
@@ -1302,11 +1375,13 @@ class XtreamHubViewModel @Inject constructor(
                             )
                         )
                         XtreamHubItem(id, r.name, r.logo, isLive = true, contentId = id, streamUrl = r.url)
-                    } to (rows.size > PAGE_SIZE)
+                    }
+                    CategoryWindow(items, rows.size > PAGE_SIZE)
                 }
                 XtreamSection.MOVIES -> contentDb.pageVod(acc.id, categoryId, offset, PAGE_SIZE + 1, sortOrder).let { rows ->
                     val page = rows.take(PAGE_SIZE)
-                    page.map { r ->
+                    val hasMore = rows.size > PAGE_SIZE
+                    val items = page.map { r ->
                         val id = XtreamItemRegistry.vodId(acc.id, r.sid)
                         registry.register(
                             XtreamResolvedItem(
@@ -1318,11 +1393,20 @@ class XtreamHubViewModel @Inject constructor(
                             id, r.name, r.logo, isLive = false, contentId = id, streamUrl = null,
                             year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
                         )
-                    }.let { sortVodItemsIfNeeded(it, sortOrder) } to (rows.size > PAGE_SIZE)
+                    }.let { sortVodItemsIfNeeded(it, sortOrder) }
+                    val totalCount = if (offset > 0) {
+                        totalCountCache[countKey]
+                    } else if (!hasMore) {
+                        items.size
+                    } else {
+                        totalCountCache[countKey] ?: contentDb.countVod(acc.id, categoryId)
+                    }
+                    CategoryWindow(items, hasMore, totalCount)
                 }
                 XtreamSection.SERIES -> contentDb.pageSeries(acc.id, categoryId, offset, PAGE_SIZE + 1, sortOrder).let { rows ->
                     val page = rows.take(PAGE_SIZE)
-                    page.map { r ->
+                    val hasMore = rows.size > PAGE_SIZE
+                    val items = page.map { r ->
                         val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
                         registry.register(
                             XtreamResolvedItem(
@@ -1336,14 +1420,22 @@ class XtreamHubViewModel @Inject constructor(
                             detailType = "series",
                             year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(r.name),
                         )
-                    }.let { sortVodItemsIfNeeded(it, sortOrder) } to (rows.size > PAGE_SIZE)
+                    }.let { sortVodItemsIfNeeded(it, sortOrder) }
+                    val totalCount = if (offset > 0) {
+                        totalCountCache[countKey]
+                    } else if (!hasMore) {
+                        items.size
+                    } else {
+                        totalCountCache[countKey] ?: contentDb.countSeries(acc.id, categoryId)
+                    }
+                    CategoryWindow(items, hasMore, totalCount)
                 }
             }
         }
         // Fallbacks (Xtream before its index exists; Stalker VOD/series): the old full fetch,
         // once — bounded to one window for Xtream, see fetchCategoryItemsLegacy.
-        if (offset > 0) return emptyList<XtreamHubItem>() to false
-        return fetchCategoryItemsLegacy(acc, section, sortOrder, categoryId) to false
+        if (offset > 0) return CategoryWindow(emptyList(), false)
+        return CategoryWindow(fetchCategoryItemsLegacy(acc, section, sortOrder, categoryId), false)
     }
 
     /**
@@ -1405,7 +1497,7 @@ class XtreamHubViewModel @Inject constructor(
         }
         val outcome = BoundedLoad.run(
             surface = LoadSurface.HUB_ROW,
-            isEmpty = { it.first.isEmpty() },
+            isEmpty = { it.items.isEmpty() },
             report = mapOf("source_type" to acc.sourceType, "section" to section.name.lowercase()),
         ) { fetchWindow(acc, section, sortOrder, categoryId, offset = 0, prefetch = prefetch) }
         if (catalogEpoch(acc.id) != epoch) return
@@ -1417,9 +1509,12 @@ class XtreamHubViewModel @Inject constructor(
             }
             return
         }
-        val (items, hasMore) = window
+        val (items, hasMore, totalCount) = window
         itemsCache[key] = items
         hasMoreCache[key] = hasMore
+        if (totalCount != null) {
+            totalCountCache[totalCountCacheKey(acc.id, section, categoryId)] = totalCount
+        }
         // Publish only while this account/section/sort is still on screen: a prefetch that lands after
         // a switch would otherwise inject its items under a category id the new section may reuse.
         // Nothing is lost — the cache above serves them the moment the user comes back.
@@ -1428,6 +1523,7 @@ class XtreamHubViewModel @Inject constructor(
                 it.copy(
                     itemsByCategory = it.itemsByCategory + (categoryId to items),
                     hasMoreByCategory = it.hasMoreByCategory + (categoryId to hasMore),
+                    totalCountByCategory = totalCount?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
                     rowLoads = it.rowLoads + (categoryId to outcome.status),
                 )
             }

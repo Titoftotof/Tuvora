@@ -444,6 +444,24 @@ class XtreamMatchIndex internal constructor(
     }
 
     /**
+     * Exact total item count for a category (or full section when [categoryId] is null).
+     * Covered by `items_cat(provider, kind, category_id, pos)` for an index-only scan.
+     */
+    suspend fun countFor(
+        provider: String,
+        kind: MatchKind,
+        categoryId: String?,
+    ): Int = withContext(Dispatchers.IO) {
+        val sql = if (categoryId == null)
+            "SELECT COUNT(*) FROM items WHERE provider = ? AND kind = ?"
+        else
+            "SELECT COUNT(*) FROM items WHERE provider = ? AND kind = ? AND category_id = ?"
+        val args = if (categoryId == null) arrayOf(cachePlaylistKey(provider), kind.slug)
+        else arrayOf(cachePlaylistKey(provider), kind.slug, categoryId)
+        db.rawQuery(sql, args).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    /**
      * Replaces the whole index for one provider+kind. Chunked transactions keep the write
      * lock short; the meta row is written LAST so a crashed rebuild reads as stale.
      */

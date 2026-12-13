@@ -509,6 +509,57 @@ class AndroidMpvBackendTest {
         assertEquals(null, parseMpvTracks(trackList(selectedFrameRate = 50.0, width = 0, height = 2160)).videoDimensions)
     }
 
+    @Test
+    fun `timeline property ticks coalesce to 500ms while discrete seeks emit immediately`() = runTest {
+        val core = FakeCore()
+        val backend = backend(core)
+        val emitted = mutableListOf<MpvBackendEvent.TimelineUpdated>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            backend.events.collect { event ->
+                if (event is MpvBackendEvent.TimelineUpdated) emitted += event
+            }
+        }
+        try {
+            assertSuccess(backend.attachSurface(FakeLease()))
+            assertSuccess(backend.start())
+            val observer = requireNotNull(core.observer)
+
+            // First tick publishes immediately.
+            observer.property("time-pos", 1.0)
+            runCurrent()
+            assertEquals(1, emitted.size)
+            assertEquals(1_000L, emitted.last().facts.positionMs)
+
+            // Burst of per-frame ticks inside the 500 ms window is coalesced.
+            observer.property("time-pos", 1.04)
+            observer.property("time-pos", 1.08)
+            observer.property("demuxer-cache-duration", 5.0)
+            observer.property("time-pos", 1.48)
+            runCurrent()
+            assertEquals(1, emitted.size)
+
+            // When the 500 ms window closes, the latest coalesced snapshot flushes once.
+            testScheduler.advanceTimeBy(500)
+            runCurrent()
+            assertEquals(2, emitted.size)
+            assertEquals(1_480L, emitted.last().facts.positionMs)
+            assertEquals(6_480L, emitted.last().facts.bufferedPositionMs)
+
+            // Idle timeline emits nothing more once quiet.
+            testScheduler.advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals(2, emitted.size)
+
+            // Discrete seekTo bypasses the coalescing window and publishes immediately.
+            assertSuccess(backend.seekTo(30_000L))
+            runCurrent()
+            assertEquals(3, emitted.size)
+            assertEquals(30_000L, emitted.last().facts.positionMs)
+        } finally {
+            collector.cancel()
+        }
+    }
+
     private fun trackList(
         selectedFrameRate: Double?,
         estimatedFrameRate: Double? = null,

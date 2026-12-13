@@ -130,6 +130,7 @@ class IptvContentDb internal constructor(
         private fun createEpgTable(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE epg_programmes(playlist_id TEXT NOT NULL, channel_id TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, title TEXT NOT NULL, desc TEXT, has_archive INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE INDEX epg_lookup ON epg_programmes(playlist_id, channel_id, start_ms)")
+            db.execSQL(EPG_PRUNE_INDEX_DDL)
             // Per-(playlist, channel) EPG fetch stamp — the guide's lazy-fetch gate.
             db.execSQL("CREATE TABLE epg_channel_fetch(playlist_id TEXT NOT NULL, channel_id TEXT NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY(playlist_id, channel_id)) WITHOUT ROWID")
         }
@@ -139,23 +140,37 @@ class IptvContentDb internal constructor(
     // bump would drop every cached catalog).
     private val db: SQLiteDatabase by lazy {
         helper.writableDatabase.also { d ->
-            d.execSQL(EPG_META_DDL)
-            // B10/F14 map tables: IF NOT EXISTS on open, like epg_meta, so no version bump (which would
-            // drop every cached catalog). An empty map = fall back to the provider id (pre-B10).
-            EPG_MAP_DDL.forEach { d.execSQL(it) }
-            // B64: created lazily like epg_meta — a version bump would drop every cached catalog, and
-            // the old catalog is exactly what the legacy-id capture must read.
-            d.execSQL(ID_SCHEME_DDL)
-            d.execSQL(LEGACY_IDS_DDL)
-            // B64 follow-up: ids are hashes now, so the source order needs its own column (rows read
-            // back in key order). Added in place, like the tables above; NULL on older rows = sid order.
-            for (table in ORDERED_TABLES) {
-                val has = d.rawQuery("PRAGMA table_info($table)", null).use { c ->
-                    var found = false
-                    while (c.moveToNext()) if (c.getString(1) == "ord") found = true
-                    found
+            // One write transaction pins the primary (writable) connection. Android 7's SQLite
+            // reports an IF NOT EXISTS statement on an existing table as read-only, so with WAL
+            // on the framework routed it to a read-only pooled connection, which refused it.
+            d.beginTransaction()
+            try {
+                d.execSQL(EPG_META_DDL)
+                // B10/F14 map tables: IF NOT EXISTS on open, like epg_meta, so no version bump (which would
+                // drop every cached catalog). An empty map = fall back to the provider id (pre-B10).
+                EPG_MAP_DDL.forEach { d.execSQL(it) }
+                // B64: created lazily like epg_meta — a version bump would drop every cached catalog, and
+                // the old catalog is exactly what the legacy-id capture must read.
+                d.execSQL(ID_SCHEME_DDL)
+                val hasEpgTable = d.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'epg_programmes'",
+                    null,
+                ).use { it.moveToFirst() }
+                if (hasEpgTable) d.execSQL(EPG_PRUNE_INDEX_DDL)
+                d.execSQL(LEGACY_IDS_DDL)
+                // B64 follow-up: ids are hashes now, so the source order needs its own column (rows read
+                // back in key order). Added in place, like the tables above; NULL on older rows = sid order.
+                for (table in ORDERED_TABLES) {
+                    val has = d.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                        var found = false
+                        while (c.moveToNext()) if (c.getString(1) == "ord") found = true
+                        found
+                    }
+                    if (!has) d.execSQL("ALTER TABLE $table ADD COLUMN ord INTEGER")
                 }
-                if (!has) d.execSQL("ALTER TABLE $table ADD COLUMN ord INTEGER")
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
             }
         }
     }
@@ -631,6 +646,20 @@ class IptvContentDb internal constructor(
             args + arrayOf(limit.toString(), offset.toString()),
         ).use { c ->
             buildList { while (c.moveToNext()) add(ContentSeries(c.getInt(0), c.getProtectedString(1), c.getStringOrNull(2), c.getStringOrNull(3))) }
+        }
+    }
+
+    suspend fun countVod(playlistId: String, categoryId: String?): Int = withContext(Dispatchers.IO) {
+        val (where, args) = catFilter(playlistId, categoryId)
+        db.rawQuery("SELECT COUNT(*) FROM vod WHERE $where", args).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    suspend fun countSeries(playlistId: String, categoryId: String?): Int = withContext(Dispatchers.IO) {
+        val (where, args) = catFilter(playlistId, categoryId)
+        db.rawQuery("SELECT COUNT(*) FROM series WHERE $where", args).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
         }
     }
 
@@ -1206,6 +1235,8 @@ class IptvContentDb internal constructor(
         private const val LEGACY_IDS_DDL =
             "CREATE TABLE IF NOT EXISTS m3u_legacy_ids(playlist_id TEXT NOT NULL, old_id TEXT NOT NULL, new_id TEXT NOT NULL, " +
                 "series_id TEXT, season INTEGER, episode INTEGER, series_name TEXT, PRIMARY KEY(playlist_id, old_id)) WITHOUT ROWID"
+        private const val EPG_PRUNE_INDEX_DDL =
+            "CREATE INDEX IF NOT EXISTS epg_prune ON epg_programmes(playlist_id, end_ms)"
         private const val EPG_SHADOW_DDL =
             "CREATE TABLE IF NOT EXISTS $EPG_SHADOW(playlist_id TEXT NOT NULL, channel_id TEXT NOT NULL, " +
                 "start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, title TEXT NOT NULL, desc TEXT, " +

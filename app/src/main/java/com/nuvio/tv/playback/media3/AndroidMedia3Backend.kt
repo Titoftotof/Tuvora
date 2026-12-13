@@ -39,7 +39,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import com.nuvio.tv.playback.core.AudioMode
 import com.nuvio.tv.playback.core.ApplicationDnsKey
@@ -48,6 +47,7 @@ import com.nuvio.tv.playback.core.DnsPolicy
 import com.nuvio.tv.playback.core.FailureCode
 import com.nuvio.tv.playback.core.FailureDomain
 import com.nuvio.tv.playback.core.FailurePhase
+import com.nuvio.tv.playback.core.LiveFreezeFramePolicy
 import com.nuvio.tv.playback.core.PlaybackFailure
 import com.nuvio.tv.playback.core.PlaybackEngineState
 import com.nuvio.tv.playback.core.PlaybackResult
@@ -251,11 +251,7 @@ internal class AndroidMedia3BackendFactory(
         val extractors = DefaultExtractorsFactory().apply {
             if (plan.request.confirmedRawTransportStream) {
                 setTsExtractorMode(TsExtractor.MODE_SINGLE_PMT)
-                setTsExtractorFlags(
-                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
-                        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                        DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM,
-                )
+                setTsExtractorFlags(LiveTsExtractorFlags.rawTransportStream())
             }
         }
         val sourceFactory = DefaultMediaSourceFactory(upstream, extractors).apply {
@@ -293,6 +289,8 @@ internal class AndroidMedia3BackendFactory(
             applicationContext,
             forcePcm = plan.audioMode == AudioMode.DECODE,
             audioExtensionMode = audioExtensionRendererModeFor(plan),
+            hardwareFirstVideo = plan.decoderMode != DecoderMode.SOFTWARE,
+            liveContent = plan.live,
         )
             .setExtensionRendererMode(extensionRendererModeFor(plan))
             .setMediaCodecSelector(codecSelector)
@@ -467,7 +465,53 @@ private class ContractRenderersFactory(
     context: Context,
     private val forcePcm: Boolean,
     private val audioExtensionMode: Int,
+    private val hardwareFirstVideo: Boolean,
+    private val liveContent: Boolean = false,
 ) : DefaultRenderersFactory(context) {
+    /**
+     * Fallback otherwise lands a 4K stream on Android's software decoder while the hardware can take
+     * it; the platform renderer is rebuilt with the same settings and only its decoder list changes.
+     */
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: android.os.Handler,
+        eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>,
+    ) {
+        val built = java.util.ArrayList<androidx.media3.exoplayer.Renderer>()
+        super.buildVideoRenderers(
+            context,
+            extensionRendererMode,
+            mediaCodecSelector,
+            enableDecoderFallback,
+            eventHandler,
+            eventListener,
+            allowedVideoJoiningTimeMs,
+            built,
+        )
+        for (renderer in built) {
+            if (hardwareFirstVideo &&
+                renderer::class.java == androidx.media3.exoplayer.video.MediaCodecVideoRenderer::class.java
+            ) {
+                val builder = androidx.media3.exoplayer.video.MediaCodecVideoRenderer.Builder(context)
+                    .setCodecAdapterFactory(codecAdapterFactory)
+                    .setMediaCodecSelector(mediaCodecSelector)
+                    .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                    .setEnableDecoderFallback(enableDecoderFallback)
+                    .setEventHandler(eventHandler)
+                    .setEventListener(eventListener)
+                    .setMaxDroppedFramesToNotify(50)
+                out.add(HardwareFirstLiveVideoRenderer(context, builder, liveContent))
+            } else {
+                out.add(renderer)
+            }
+        }
+    }
+
     override fun buildAudioRenderers(
         context: Context,
         extensionRendererMode: Int,
@@ -870,7 +914,9 @@ private class AndroidMedia3Backend(
         timelineJob = null
         runCatching {
             player.playWhenReady = false
-            freezeBeforeTransition()
+            // Only Media3Engine.releaseSource (REPLACE_REQUEST) stops the source: another channel
+            // follows, so never capture or keep the outgoing channel's frame.
+            freezeBeforeTransition(LiveFreezeFramePolicy.Interruption.CHANNEL_CHANGE)
             player.stop()
             player.clearMediaItems()
             calls.cancelAll()
@@ -1131,10 +1177,17 @@ private class AndroidMedia3Backend(
         }
     }
 
-    private suspend fun freezeBeforeTransition() {
+    private suspend fun freezeBeforeTransition(
+        interruption: LiveFreezeFramePolicy.Interruption = LiveFreezeFramePolicy.Interruption.SAME_CHANNEL,
+    ) {
+        if (!LiveFreezeFramePolicy.holdsFrameAcross(interruption)) {
+            frozenForTransition = true
+            surface?.freezeForTransition(interruption)
+            return
+        }
         if (frozenForTransition || !firstVideoReported.get()) return
         frozenForTransition = true
-        surface?.freezeForTransition()
+        surface?.freezeForTransition(interruption)
     }
 
     private companion object {
