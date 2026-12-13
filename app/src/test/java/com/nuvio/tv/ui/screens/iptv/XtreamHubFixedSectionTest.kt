@@ -23,6 +23,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -38,6 +39,10 @@ class XtreamHubFixedSectionTest {
     val main = MainDispatcherRule()
 
     private val realSink = BoundedLoad.sink
+    private val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>(relaxed = true) {
+        coEvery { categoriesFor(any(), any()) } returns emptyList()
+        coEvery { builtAt(any(), any()) } returns null
+    }
 
     private val accountA = XtreamAccount(
         id = "acc-a", name = "Provider A", baseUrl = "http://a.test", username = "u", password = "p",
@@ -47,6 +52,20 @@ class XtreamHubFixedSectionTest {
         id = "acc-b", name = "Provider B", baseUrl = "http://b.test", username = "u", password = "p",
         sourceType = XtreamAccount.SOURCE_XTREAM
     )
+
+    @Test
+    fun `live waits three seconds and skips missing indexes without fetching categories`() = runTest(main.dispatcher) {
+        val selection = mockk<XtreamHubSelectionStore>(relaxed = true) {
+            coEvery { read() } returns RememberedHubSelection(accountA.id, XtreamSection.LIVE.name)
+        }
+        val vm = buildVm(null, MutableStateFlow(accountA.id), selection)
+        advanceTimeBy(3_000)
+        coVerify(exactly = 0) { matchIndex.builtAt(any(), any()) }
+        runCurrent()
+        coVerify(exactly = 2) { matchIndex.builtAt(accountA.id, any()) }
+        coVerify(exactly = 0) { matchIndex.categoriesFor(any(), any()) }
+        assertEquals(XtreamSection.LIVE, vm.uiState.value.section)
+    }
 
     @Before
     fun setUp() {
@@ -75,10 +94,7 @@ class XtreamHubFixedSectionTest {
         val factory = mockk<IptvClientFactory> { every { clientFor(any()) } returns provider }
         val liveStore = mockk<XtreamLiveStore>(relaxed = true) { every { recents } returns flowOf(emptyList()) }
         val library = mockk<LibraryRepository>(relaxed = true) { every { libraryItems } returns flowOf(emptyList()) }
-        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>(relaxed = true) {
-            coEvery { categoriesFor(any(), any()) } returns emptyList()
-            coEvery { builtAt(any(), any()) } returns null
-        }
+
         val enricher = mockk<com.nuvio.tv.core.iptv.match.PosterEnricher>(relaxed = true) {
             every { updates } returns MutableSharedFlow()
         }

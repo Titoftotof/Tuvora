@@ -506,6 +506,7 @@ class XtreamHubViewModel @Inject constructor(
 
     fun selectSection(section: XtreamSection) {
         if (fixedSection != null || section == _uiState.value.section) return
+        prewarmJob?.cancel()
         vodSearchJob?.cancel()
         vodSearchJob = null
         clearFocusedHero()
@@ -518,6 +519,12 @@ class XtreamHubViewModel @Inject constructor(
             val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
+            deferredPosters.remove(section)?.let { (key, missing) ->
+                if (items.keys.any { itemsCacheKey(acc.id, section, sortOrder, it) == key }) {
+                    viewModelScope.launch { resolver.ensureIndexed(acc, section.matchKind) }
+                    if (missing.isNotEmpty()) posterEnricher.enqueue(acc, section.matchKind, missing)
+                }
+            }
             _uiState.update {
                 it.copy(
                     section = section,
@@ -993,7 +1000,53 @@ class XtreamHubViewModel @Inject constructor(
         ids.forEach { requestCategory(it, prefetch = false, explicit = true) }
     }
 
+    private var prewarmJob: Job? = null
+    private val deferredPosters = mutableMapOf<XtreamSection, Pair<String, List<Int>>>()
+
+    private fun scheduleVodPrewarm(acc: XtreamAccount) {
+        if (fixedSection != null || !acc.isXtream()) return
+        val epoch = catalogEpoch(acc.id)
+        prewarmJob = viewModelScope.launch {
+            delay(3_000)
+            for (section in listOf(XtreamSection.MOVIES, XtreamSection.SERIES)) {
+                if (!acc.typeEnabled(section.typeKey)) continue
+                try {
+                    prewarmFirstPage(acc, section, epoch)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    // A missing or rebuilding index must never trigger the provider fallback here.
+                    if (com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD) {
+                        android.util.Log.w("VodPerf", "Skipped prewarm $section: ${failure.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun prewarmFirstPage(acc: XtreamAccount, section: XtreamSection, epoch: Long) {
+        val catKey = "${acc.id}|$section"
+        if (categoriesCache.containsKey(catKey) || matchIndex.builtAt(acc.id, section.matchKind) == null) return
+        val categories = matchIndex.categoriesFor(acc.id, section.matchKind)
+            .map { (id, name) -> XtreamCategory(id, name) }
+        val id = categories.firstOrNull { acc.allowsCategory(section.typeKey, it.id, it.name) }?.id ?: return
+        val order = effectiveSortOrder(section)
+        val key = itemsCacheKey(acc.id, section, order, id)
+        if (key in inFlightCategories || key in itemsCache) return
+        val page = indexedWindow(acc, section, order, id, offset = 0, prefetch = true)
+        if (page.items.isEmpty() || catalogEpoch(acc.id) != epoch || !isCurrent(acc.id, XtreamSection.LIVE) ||
+            order != effectiveSortOrder(section) || key in itemsCache || catKey in categoriesCache
+        ) return
+
+        categoriesCache[catKey] = categories
+        itemsCache[key] = page.items
+        hasMoreCache[key] = page.hasMore
+        page.totalCount?.let { totalCountCache[totalCountCacheKey(acc.id, section, id)] = it }
+        deferredPosters[section] = key to page.missingPosters
+    }
+
     private fun loadCategories() {
+        prewarmJob?.cancel()
         val acc = _uiState.value.selectedAccount ?: return
         val section = _uiState.value.section
         if (com.nuvio.tv.core.iptv.IptvCatalogFreshness.stale(cacheCheckedAt[acc.id], acc.autoRefreshHours, System.currentTimeMillis())) {
@@ -1026,6 +1079,7 @@ class XtreamHubViewModel @Inject constructor(
         // same list here too was a duplicate panel call per visit whose result nothing on screen read.
         if (section == XtreamSection.LIVE) {
             _uiState.update { it.copy(categoriesLoad = LoadStatus.Idle, error = null) }
+            scheduleVodPrewarm(acc)
             return
         }
         val catKey = "${acc.id}|$section"
@@ -1253,7 +1307,93 @@ class XtreamHubViewModel @Inject constructor(
         val items: List<XtreamHubItem>,
         val hasMore: Boolean,
         val totalCount: Int? = null,
+        val missingPosters: List<Int> = emptyList(),
     )
+
+    // SQLite only. Defer any network-backed poster enrichment until the tab is opened.
+    private suspend fun indexedWindow(
+        acc: XtreamAccount,
+        section: XtreamSection,
+        sortOrder: VodSortOrder,
+        categoryId: String,
+        offset: Int,
+        prefetch: Boolean,
+    ): CategoryWindow {
+        val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
+        val measure = com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && section != XtreamSection.LIVE
+        val started = if (measure) System.nanoTime() else 0L
+        val window = IndexedHubWindow(section, offset)
+        val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, window.queryLimit, sortOrder)
+        val fetched = if (measure) System.nanoTime() else 0L
+        val (page, hasMore) = window.split(rows)
+        fun mapPage() = page.map { r ->
+            when (section) {
+                XtreamSection.LIVE -> {
+                    val id = XtreamItemRegistry.liveId(acc.id, r.sid)
+                    val url = client.buildStreamUrl(acc, "live", r.sid)
+                    registry.register(
+                        XtreamResolvedItem(
+                            id = id, type = ContentType.TV, name = r.name, poster = r.poster,
+                            streamUrl = url, kind = com.nuvio.tv.core.iptv.XtreamKind.LIVE,
+                            accountId = acc.id, streamId = r.sid
+                        )
+                    )
+                    XtreamHubItem(id, r.name, r.poster, isLive = true, contentId = id, streamUrl = url)
+                }
+                XtreamSection.MOVIES -> {
+                    val id = XtreamItemRegistry.vodId(acc.id, r.sid)
+                    registry.register(
+                        XtreamResolvedItem(
+                            id = id, type = ContentType.MOVIE, name = r.name, poster = r.poster,
+                            streamUrl = client.buildStreamUrl(acc, "movie", r.sid, r.ext ?: "mp4"),
+                            accountId = acc.id, streamId = r.sid
+                        )
+                    )
+                    XtreamHubItem(
+                        id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                        imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                    )
+                }
+                XtreamSection.SERIES -> {
+                    val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
+                    registry.register(
+                        XtreamResolvedItem(
+                            id = id, type = ContentType.SERIES, name = r.name, poster = r.poster,
+                            streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
+                            accountId = acc.id, streamId = r.sid
+                        )
+                    )
+                    XtreamHubItem(
+                        id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
+                        detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                    )
+                }
+            }
+        }
+        val items = if (section == XtreamSection.LIVE) {
+            mapPage()
+        } else {
+            kotlinx.coroutines.withContext(Dispatchers.Default) { mapPage() }
+        }
+        val countKey = totalCountCacheKey(acc.id, section, categoryId)
+        val totalCount = if (section == XtreamSection.LIVE || offset > 0) {
+            totalCountCache[countKey]
+        } else if (!hasMore) {
+            items.size
+        } else {
+            totalCountCache[countKey] ?: matchIndex.countFor(acc.id, section.matchKind, categoryId)
+        }
+        val missing = page.filter { it.poster == null }.map { it.sid }
+        if (measure) {
+            val mapped = System.nanoTime()
+            android.util.Log.d(
+                "VodPerf",
+                "page section=$section offset=$offset count=${items.size} total=$totalCount prefetch=$prefetch " +
+                    "readMs=${(fetched - started) / 1_000_000} mapMs=${(mapped - fetched) / 1_000_000}",
+            )
+        }
+        return CategoryWindow(items, hasMore, totalCount, missing)
+    }
 
     private suspend fun fetchWindow(
         acc: XtreamAccount,
@@ -1264,85 +1404,11 @@ class XtreamHubViewModel @Inject constructor(
         prefetch: Boolean = false,
     ): CategoryWindow {
         if (acc.isXtream() && matchIndex.builtAt(acc.id, section.matchKind) != null) {
-            val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
-            val measure = com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && section != XtreamSection.LIVE
-            val started = if (measure) System.nanoTime() else 0L
-            val window = IndexedHubWindow(section, offset)
-            val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, window.queryLimit, sortOrder)
-            val fetched = if (measure) System.nanoTime() else 0L
-            val (page, hasMore) = window.split(rows)
-            fun mapPage() = page.map { r ->
-                when (section) {
-                    XtreamSection.LIVE -> {
-                        val id = XtreamItemRegistry.liveId(acc.id, r.sid)
-                        val url = client.buildStreamUrl(acc, "live", r.sid)
-                        registry.register(
-                            XtreamResolvedItem(
-                                id = id, type = ContentType.TV, name = r.name, poster = r.poster,
-                                streamUrl = url, kind = com.nuvio.tv.core.iptv.XtreamKind.LIVE,
-                                accountId = acc.id, streamId = r.sid
-                            )
-                        )
-                        XtreamHubItem(id, r.name, r.poster, isLive = true, contentId = id, streamUrl = url)
-                    }
-                    XtreamSection.MOVIES -> {
-                        val id = XtreamItemRegistry.vodId(acc.id, r.sid)
-                        registry.register(
-                            XtreamResolvedItem(
-                                id = id, type = ContentType.MOVIE, name = r.name, poster = r.poster,
-                                streamUrl = client.buildStreamUrl(acc, "movie", r.sid, r.ext ?: "mp4"),
-                                accountId = acc.id, streamId = r.sid
-                            )
-                        )
-                        XtreamHubItem(
-                            id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                            imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
-                        )
-                    }
-                    XtreamSection.SERIES -> {
-                        val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
-                        registry.register(
-                            XtreamResolvedItem(
-                                id = id, type = ContentType.SERIES, name = r.name, poster = r.poster,
-                                streamUrl = "", kind = com.nuvio.tv.core.iptv.XtreamKind.SERIES,
-                                accountId = acc.id, streamId = r.sid
-                            )
-                        )
-                        XtreamHubItem(
-                            id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                            detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
-                        )
-                    }
-                }
+            val page = indexedWindow(acc, section, sortOrder, categoryId, offset, prefetch)
+            if (page.missingPosters.isNotEmpty()) {
+                posterEnricher.enqueue(acc, section.matchKind, page.missingPosters, prioritize = !prefetch)
             }
-            val items = if (section == XtreamSection.LIVE) {
-                mapPage()
-            } else {
-                kotlinx.coroutines.withContext(Dispatchers.Default) { mapPage() }
-            }
-            val countKey = totalCountCacheKey(acc.id, section, categoryId)
-            val totalCount = if (section == XtreamSection.LIVE || offset > 0) {
-                totalCountCache[countKey]
-            } else if (!hasMore) {
-                items.size
-            } else {
-                totalCountCache[countKey] ?: matchIndex.countFor(acc.id, section.matchKind, categoryId)
-            }
-            // Panels that ship no icons in the bulk list (or rows indexed before artwork was
-            // known) get filled lazily: ask get_vod_info per null row, in list order, while the
-            // user is on this window. Results land in the DB + patch in via posterUpdates.
-            page.filter { it.poster == null }.map { it.sid }
-                .takeIf { it.isNotEmpty() }
-                ?.let { posterEnricher.enqueue(acc, section.matchKind, it, prioritize = !prefetch) }
-            if (measure) {
-                val mapped = System.nanoTime()
-                android.util.Log.d(
-                    "VodPerf",
-                    "page section=$section offset=$offset count=${items.size} total=$totalCount prefetch=$prefetch " +
-                        "readMs=${(fetched - started) / 1_000_000} mapMs=${(mapped - fetched) / 1_000_000}",
-                )
-            }
-            return CategoryWindow(items, hasMore, totalCount)
+            return page
         }
         if (acc.sourceType == XtreamAccount.SOURCE_STALKER && section == XtreamSection.LIVE) {
             val rows = clientFactory.stalker().liveChannelsPage(acc, categoryId, offset, PAGE_SIZE + 1)
