@@ -46,4 +46,26 @@ class FocusScrollingTextTest {
     fun `a zero speed cannot produce an infinite animation`() {
         assertEquals(0, focusScrollDurationMillis(overflowPx = 100, pxPerSecond = 0f))
     }
+
+    @Test
+    fun `text within maxLines never scrolls even if font padding slightly exceeds collapsed height`() {
+        assertEquals(
+            0,
+            focusScrollEffectiveOverflowPx(
+                lineCount = 3,
+                maxLines = 3,
+                fullHeightPx = 112,
+                collapsedHeightPx = 108,
+            ),
+        )
+        assertEquals(
+            72,
+            focusScrollEffectiveOverflowPx(
+                lineCount = 5,
+                maxLines = 3,
+                fullHeightPx = 180,
+                collapsedHeightPx = 108,
+            ),
+        )
+    }
 }

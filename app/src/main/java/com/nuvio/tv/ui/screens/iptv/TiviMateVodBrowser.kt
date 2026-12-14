@@ -98,6 +98,7 @@ import com.nuvio.tv.core.iptv.LoadStatus
 import com.nuvio.tv.core.iptv.match.VodSortOrder
 import com.nuvio.tv.ui.components.EmptyScreenState
 import com.nuvio.tv.ui.components.ErrorState
+import com.nuvio.tv.ui.components.FocusScrollingText
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.components.MDBListRatingsRow
 import com.nuvio.tv.ui.components.NuvioDialog
@@ -107,6 +108,7 @@ import com.nuvio.tv.ui.util.contentTextDirection
 import com.nuvio.tv.ui.util.localizedGenreLabel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -675,6 +677,7 @@ private fun TiviMateVodBrowserContent(
                 sortOrder = uiState.vodSortOrder,
                 searchQuery = uiState.vodSearchQuery,
                 showInlineActions = showInlineSortChip,
+                allowDescriptionScroll = !showSearchDialog && !showSortDialog && !suppressFocusSideEffects,
                 searchButtonFocusRequester = searchButtonFocus,
                 sortButtonFocusRequester = sortButtonFocus,
                 topUpFocusRequester = topUpFocusRequester,
@@ -1009,6 +1012,7 @@ private fun VodHeroBanner(
     sortOrder: VodSortOrder,
     searchQuery: String,
     showInlineActions: Boolean,
+    allowDescriptionScroll: Boolean,
     searchButtonFocusRequester: FocusRequester,
     sortButtonFocusRequester: FocusRequester,
     topUpFocusRequester: FocusRequester?,
@@ -1021,6 +1025,8 @@ private fun VodHeroBanner(
     val context = LocalContext.current
     val density = LocalDensity.current
     val bgColor = TiviMateStyle.Background
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val scrollDescription = allowDescriptionScroll && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
     val item = items.getOrNull(focusedIndexState.intValue) ?: items.firstOrNull()
     val rawPreview by heroPreviewFlow.collectAsStateWithLifecycle()
@@ -1364,18 +1370,22 @@ private fun VodHeroBanner(
                 }
             }
 
-            // Synopsis / Résumé (3 lines max, crisp contrast matching Home).
+            // Synopsis / Résumé (3 lines visible; gently scrolls vertically if longer after a pause).
             if (description != null) {
-                Text(
-                    text = description,
-                    style = bodyMedium.copy(
+                val descriptionStyle = remember(bodyMedium, description) {
+                    bodyMedium.copy(
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         textDirection = description.contentTextDirection(),
-                    ),
-                    color = NuvioTheme.colors.TextPrimary.copy(alpha = 0.92f),
+                    )
+                }
+                FocusScrollingText(
+                    text = description,
+                    focused = scrollDescription,
+                    style = descriptionStyle,
                     maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+                    color = NuvioTheme.colors.TextPrimary.copy(alpha = 0.92f),
+                    startDelayMillis = 3500L,
                 )
             }
         }

@@ -52,6 +52,16 @@ internal fun focusScrollDurationMillis(overflowPx: Int, pxPerSecond: Float): Int
 internal fun focusScrollOverflowPx(fullHeightPx: Int, collapsedHeightPx: Int): Int =
     (fullHeightPx - collapsedHeightPx).coerceAtLeast(0)
 
+internal fun focusScrollEffectiveOverflowPx(
+    lineCount: Int,
+    maxLines: Int,
+    fullHeightPx: Int,
+    collapsedHeightPx: Int,
+): Int {
+    if (lineCount <= maxLines) return 0
+    return focusScrollOverflowPx(fullHeightPx, collapsedHeightPx)
+}
+
 // Multi-line text clipped to maxLines that reveals the rest while focused, scrolling down, holding at the end, then returning to the top for a few passes before settling.
 // The box keeps a fixed height whether or not it is scrolling, so a fixed-height card can use this without the surrounding list reflowing as focus moves.
 @Composable
@@ -73,17 +83,26 @@ fun FocusScrollingText(
         }
         with(density) { lineHeight.toDp() * maxLines }
     }
-    val collapsedHeightPx = with(density) { collapsedHeight.roundToPx() }
+    val fallbackCollapsedHeightPx = with(density) { collapsedHeight.roundToPx() }
 
     var fullHeightPx by remember(text) { mutableIntStateOf(0) }
+    var measuredLineCount by remember(text) { mutableIntStateOf(0) }
+    var measuredClipHeightPx by remember(text, maxLines, style) { mutableIntStateOf(0) }
+    val clipHeightPx = if (measuredClipHeightPx > 0) measuredClipHeightPx else fallbackCollapsedHeightPx
+    val clipHeightDp = with(density) { clipHeightPx.toDp() }
     val offsetPx = remember(text) { Animatable(0f) }
-    val overflowPx = focusScrollOverflowPx(fullHeightPx, collapsedHeightPx)
+    val overflowPx = focusScrollEffectiveOverflowPx(
+        lineCount = measuredLineCount,
+        maxLines = maxLines,
+        fullHeightPx = fullHeightPx,
+        collapsedHeightPx = clipHeightPx,
+    )
 
-    // Read through a holder rather than capturing the value, because the effect is keyed on focus alone and the text can still be settling when it starts.
+    // Read through a holder rather than capturing the value, because the effect is keyed on focus and text so layout revisions do not restart the delay.
     val currentOverflowPx by rememberUpdatedState(overflowPx)
 
-    // Keyed on focus only, so the wait always starts when the card is focused instead of restarting every time layout revises the overflow.
-    LaunchedEffect(focused) {
+    // Keyed on focus and text so switching items while focused cancels the previous scroll and starts fresh for the new text.
+    LaunchedEffect(focused, text) {
         offsetPx.snapTo(0f)
         if (!focused) return@LaunchedEffect
 
@@ -113,19 +132,31 @@ fun FocusScrollingText(
     }
 
     Box(
-        modifier = modifier
-            .height(collapsedHeight)
-            .clipToBounds()
+        modifier = modifier.height(collapsedHeight)
     ) {
-        Text(
-            text = text,
-            style = style,
-            color = color,
-            // Unbounded so the layout reports the height of the whole description rather than the height of the clipping box.
+        Box(
             modifier = Modifier
-                .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                .graphicsLayer { translationY = -offsetPx.value },
-            onTextLayout = { layout -> fullHeightPx = layout.size.height }
-        )
+                .height(clipHeightDp)
+                .clipToBounds()
+        ) {
+            Text(
+                text = text,
+                style = style,
+                color = color,
+                // Unbounded so the layout reports the height of the whole description rather than the height of the clipping box.
+                modifier = Modifier
+                    .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                    .graphicsLayer { translationY = -offsetPx.value },
+                onTextLayout = { layout ->
+                    fullHeightPx = layout.size.height
+                    measuredLineCount = layout.lineCount
+                    measuredClipHeightPx = if (layout.lineCount > maxLines) {
+                        layout.getLineBottom(maxLines - 1).toInt().coerceIn(1, fallbackCollapsedHeightPx)
+                    } else {
+                        0
+                    }
+                }
+            )
+        }
     }
 }
