@@ -236,9 +236,7 @@ private fun TiviMateVodBrowserContent(
         stringResource(if (isSeriesSection) R.string.iptv_vod_search_series else R.string.iptv_vod_search_movies)
     }
     val realCategories = uiState.categories
-    val categories = remember(realCategories, searchRowLabel) {
-        listOf(com.nuvio.tv.core.iptv.XtreamCategory(searchCategoryId, searchRowLabel)) + realCategories
-    }
+    val categories = realCategories
     var selectedCategoryId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
         mutableStateOf(realCategories.firstOrNull()?.id)
     }
@@ -255,6 +253,7 @@ private fun TiviMateVodBrowserContent(
     val activeCategory = remember(categories, activeCategoryId) {
         categories.firstOrNull { it.id == activeCategoryId }
     }
+    val activeCategoryName = if (isSearchSelected) searchRowLabel else activeCategory?.name.orEmpty()
     val activeCategoryIndex = remember(categories, activeCategoryId) {
         categories.indexOfFirst { it.id == activeCategoryId }.coerceAtLeast(0)
     }
@@ -516,10 +515,17 @@ private fun TiviMateVodBrowserContent(
         latestOnSidebarRestoreHandled()
     }
 
+    val latestIsSearchSelected by rememberUpdatedState(isSearchSelected)
+    val latestFirstRealCategoryId by rememberUpdatedState(realCategories.firstOrNull()?.id)
+    val latestOnClearVodSearch by rememberUpdatedState(onClearVodSearch)
     val exitGridToCategories = remember {
         {
             pendingGridFocus = false
             inGrid = false
+            if (latestIsSearchSelected) {
+                selectedCategoryId = latestFirstRealCategoryId
+                latestOnClearVodSearch()
+            }
             pendingCategoryFocus = true
         }
     }
@@ -604,45 +610,38 @@ private fun TiviMateVodBrowserContent(
                         val requester = remember(category.id) {
                             categoryFocusRequesters.getOrPut(category.id) { FocusRequester() }
                         }
-                        val isSearchRow = category.id == searchCategoryId
                         VodCategoryRow(
                             label = category.name,
                             selected = category.id == activeCategoryId,
                             focusRequester = requester,
                             upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
-                            leadingIcon = if (isSearchRow) Icons.Default.Search else null,
+                            leadingIcon = null,
                             onFocused = {
                                 if (returnCardId == null &&
                                     !suppressFocusSideEffects &&
                                     (!pendingCategoryFocus || category.id == activeCategoryId)
                                 ) {
+                                    if (selectedCategoryId == searchCategoryId) {
+                                        onClearVodSearch()
+                                    }
                                     if (selectedCategoryId != category.id) {
                                         pendingGridFocus = false
                                     }
                                     selectedCategoryId = category.id
                                 }
                             },
-                            onClick = if (isSearchRow) {
-                                {
-                                    selectedCategoryId = searchCategoryId
-                                    showSearchDialog = true
-                                }
-                            } else {
-                                null
-                            },
+                            onClick = null,
                             onEnterGrid = {
-                                if (isSearchRow && (uiState.vodSearchQuery.isBlank() || items.isEmpty())) {
-                                    selectedCategoryId = searchCategoryId
-                                    showSearchDialog = true
+                                val switchingCategory = selectedCategoryId != category.id
+                                if (selectedCategoryId == searchCategoryId) {
+                                    onClearVodSearch()
+                                }
+                                selectedCategoryId = category.id
+                                if (switchingCategory) {
+                                    pendingCategoryFocus = false
+                                    pendingGridFocus = true
                                 } else {
-                                    val switchingCategory = selectedCategoryId != category.id
-                                    selectedCategoryId = category.id
-                                    if (switchingCategory) {
-                                        pendingCategoryFocus = false
-                                        pendingGridFocus = true
-                                    } else {
-                                        enterGrid()
-                                    }
+                                    enterGrid()
                                 }
                             },
                         )
@@ -669,7 +668,7 @@ private fun TiviMateVodBrowserContent(
                 focusedIndexState = focusedItemIndexState,
                 heroPreviewFlow = heroPreviewFlow,
                 isSeriesSection = isSeriesSection,
-                categoryName = activeCategory?.name.orEmpty(),
+                categoryName = activeCategoryName,
                 showImdbRatings = uiState.showImdbRatings,
                 mdbListShowOnHero = uiState.mdbListShowOnHero,
                 mdbListRatingOrder = uiState.mdbListRatingOrder,
@@ -690,7 +689,7 @@ private fun TiviMateVodBrowserContent(
 
             VodCategoryStrip(
                 accountName = accountName,
-                categoryName = activeCategory?.name.orEmpty(),
+                categoryName = activeCategoryName,
                 focusedIndexState = focusedItemIndexState,
                 loadedCount = items.size,
                 knownTotalCount = knownTotalCount,

@@ -371,7 +371,7 @@
     <string name="appearance_settings_style_subtitle">Choisir la présentation des écrans de paramètres</string>
     <string name="appearance_iptv_color_style">Couleurs TV en direct &amp; IPTV</string>
     <string name="appearance_iptv_color_style_subtitle">Couleurs du guide TV, des films, des séries et du menu latéral. La disposition reste identique.</string>
-    <string name="iptv_color_style_tivimate">TiviMate</string>
+    <string name="iptv_color_style_tivimate">Bleu ardoise</string>
     <string name="iptv_color_style_tivimate_desc">Gris ardoise avec une légère teinte bleue</string>
     <string name="iptv_color_style_deep_black">Noir profond</string>
     <string name="iptv_color_style_deep_black_desc">Noirs neutres et profonds, comme l’application d’origine</string>
@@ -1011,7 +1011,7 @@
     <string name="layout_hide_floating_pill">Masquer la pastille flottante</string>
     <string name="layout_hide_floating_pill_sub">Masquer l’indicateur de navigation flottant sur l’écran d’accueil.</string>
     <string name="layout_modern_sidebar">Barre latérale flottante</string>
-    <string name="layout_modern_sidebar_sub">Utiliser la barre latérale flottante au lieu de la barre d’icônes fixe façon TiviMate.</string>
+    <string name="layout_modern_sidebar_sub">Utiliser la barre latérale flottante au lieu de la barre d’icônes fixe.</string>
     <string name="layout_modern_sidebar_blur">Flou de la barre latérale moderne</string>
     <string name="layout_modern_sidebar_blur_sub">Activer ou désactiver l’effet de flou sur les surfaces de la barre latérale moderne.</string>
     <string name="layout_fullscreen_hero_backdrop">Arrière-plan du hero en plein écran</string>
@@ -1037,13 +1037,13 @@
     <string name="layout_iptv_sidebar_mode_hub">Menu IPTV unique</string>
     <string name="layout_iptv_sidebar_mode_hub_desc">Affiche un seul élément IPTV ouvrant les onglets TV en direct, Films et Séries.</string>
     <string name="layout_iptv_sidebar_mode_split">TV · Films · Séries</string>
-    <string name="layout_iptv_sidebar_mode_split_desc">Affiche directement TV, Films et Séries dans la barre latérale, façon TiviMate.</string>
+    <string name="layout_iptv_sidebar_mode_split_desc">Affiche directement TV, Films et Séries dans la barre latérale.</string>
     <string name="layout_iptv_guide_ok_action">OK dans le guide TV</string>
     <string name="layout_iptv_guide_ok_action_dialog_title">Action du bouton OK dans le guide TV</string>
     <string name="layout_iptv_guide_ok_preview">Aperçu puis plein écran</string>
     <string name="layout_iptv_guide_ok_preview_desc">Le premier appui lance l’aperçu dans le guide, le second passe en plein écran.</string>
     <string name="layout_iptv_guide_ok_fullscreen">Plein écran direct</string>
-    <string name="layout_iptv_guide_ok_fullscreen_desc">Un seul appui sur OK ouvre immédiatement la chaîne en plein écran, façon TiviMate.</string>
+    <string name="layout_iptv_guide_ok_fullscreen_desc">Un seul appui sur OK ouvre immédiatement la chaîne en plein écran.</string>
     <string name="layout_iptv_start_on_live_tv">Démarrer sur TV en direct</string>
     <string name="layout_iptv_start_on_live_tv_desc">Ouvre directement le guide TV en direct au lancement de l’application.</string>
     <string name="layout_poster_labels">Afficher les titres des affiches</string>

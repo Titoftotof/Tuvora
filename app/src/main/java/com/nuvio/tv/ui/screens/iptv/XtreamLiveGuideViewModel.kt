@@ -539,11 +539,20 @@ class XtreamLiveGuideViewModel @Inject constructor(
         }
     }
 
-    /** F01: run [query] on the Search row (OK on "Search" opens the keyboard; submitting lands here). */
+    /** F01: run [query] on the Search view (submitted from the header search button). */
     fun searchChannels(query: String) {
         val acc = account ?: return
         val token = accountCommitFence.capture(acc.id) ?: return
-        _uiState.update { it.copy(searchQuery = query.trim(), selectedCategoryId = SEARCH_ID, channels = emptyList()) }
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            val fallbackId = _uiState.value.categories.firstOrNull { it.special != GuideSpecial.SEARCH }?.id
+            _uiState.update { it.copy(searchQuery = "") }
+            if (fallbackId != null && _uiState.value.selectedCategoryId == SEARCH_ID) {
+                selectCategoryFor(acc, fallbackId, force = false, token = token)
+            }
+            return
+        }
+        _uiState.update { it.copy(searchQuery = trimmed, selectedCategoryId = SEARCH_ID, channels = emptyList()) }
         selectCategoryFor(acc, SEARCH_ID, force = false, token = token)
     }
 
@@ -898,13 +907,31 @@ class XtreamLiveGuideViewModel @Inject constructor(
                         _uiState.update { it.copy(channelsLoad = LoadStatus.Idle) }
                         return@launch
                     }
-                    _uiState.update { it.copy(selectedCategoryId = categoryId, channels = shown, channelsLoad = LoadStatus.Loaded, error = null, focusedChannelId = shown.firstOrNull()?.contentId) }
+                    _uiState.update {
+                        it.copy(
+                            selectedCategoryId = categoryId,
+                            searchQuery = "",
+                            channels = shown,
+                            channelsLoad = LoadStatus.Loaded,
+                            error = null,
+                            focusedChannelId = shown.firstOrNull()?.contentId,
+                        )
+                    }
                     if (isCurrentAccount(token)) primeEpgFor(shown)
                 }
                 return
             }
         }
-        _uiState.update { it.copy(selectedCategoryId = categoryId, channels = emptyList(), focusedChannelId = null, channelsLoad = BoundedLoad.begin(LoadSurface.GUIDE_CHANNELS), error = null) }
+        _uiState.update {
+            it.copy(
+                selectedCategoryId = categoryId,
+                searchQuery = if (category.special == GuideSpecial.SEARCH) it.searchQuery else "",
+                channels = emptyList(),
+                focusedChannelId = null,
+                channelsLoad = BoundedLoad.begin(LoadSurface.GUIDE_CHANNELS),
+                error = null,
+            )
+        }
         channelsJob = viewModelScope.launch {
             // null = the panel request FAILED (these panels throw transient 403/500s and
             // rate-limit bursts) — retry once, then surface an error instead of faking "empty".

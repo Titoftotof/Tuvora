@@ -217,18 +217,21 @@ fun LiveGuide(
     var inCategory by remember(uiState.selectedCategoryId) { mutableStateOf(false) }
     var pendingCategoryFocus by remember { mutableStateOf(false) }
     val categoryColWidth = if (inCategory) 0.dp else CATEGORY_COL_WIDTH
+    val sidebarCategories = remember(uiState.categories) {
+        uiState.categories.filter { it.special != GuideSpecial.SEARCH }
+    }
     fun requestSelectedCategoryFocus(): Boolean {
         val selectedId = uiState.selectedCategoryId
-        val primary = selectedId?.let { categoryFocusRequesters[it] }
-        val fallback = uiState.categories.firstOrNull()?.id?.let { categoryFocusRequesters[it] }
+        val primary = selectedId?.takeIf { it != XtreamLiveGuideViewModel.SEARCH_ID }?.let { categoryFocusRequesters[it] }
+        val fallback = sidebarCategories.firstOrNull()?.id?.let { categoryFocusRequesters[it] }
         return (primary != null && primary.requestFocusOrFalse()) ||
             (fallback != null && fallback.requestFocusOrFalse()) ||
             categoryListFocus.requestFocusOrFalse()
     }
     val latestOnSidebarRestoreHandled by rememberUpdatedState(onSidebarRestoreHandled)
-    LaunchedEffect(pendingCategoryFocus, inCategory, uiState.selectedCategoryId, uiState.categories.size) {
-        if (!pendingCategoryFocus || inCategory || uiState.categories.isEmpty()) return@LaunchedEffect
-        val targetIndex = uiState.categories
+    LaunchedEffect(pendingCategoryFocus, inCategory, uiState.selectedCategoryId, sidebarCategories.size) {
+        if (!pendingCategoryFocus || inCategory || sidebarCategories.isEmpty()) return@LaunchedEffect
+        val targetIndex = sidebarCategories
             .indexOfFirst { it.id == uiState.selectedCategoryId }
             .coerceAtLeast(0)
         withFrameNanos { }
@@ -810,9 +813,9 @@ fun LiveGuide(
         var initialCategoryFocusDone by remember(account.id, autoFocusCategories) {
             mutableStateOf(!autoFocusCategories)
         }
-        LaunchedEffect(uiState.categories.isNotEmpty(), fullscreen, inCategory, autoFocusCategories) {
-            if (autoFocusCategories && !initialCategoryFocusDone && !fullscreen && !inCategory && uiState.categories.isNotEmpty()) {
-                val targetIndex = uiState.categories
+        LaunchedEffect(sidebarCategories.isNotEmpty(), fullscreen, inCategory, autoFocusCategories) {
+            if (autoFocusCategories && !initialCategoryFocusDone && !fullscreen && !inCategory && sidebarCategories.isNotEmpty()) {
+                val targetIndex = sidebarCategories
                     .indexOfFirst { it.id == uiState.selectedCategoryId }
                     .coerceAtLeast(0)
                 if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
@@ -860,22 +863,18 @@ fun LiveGuide(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(uiState.categories, key = { _, it -> it.id }) { index, cat ->
+                        itemsIndexed(sidebarCategories, key = { _, it -> it.id }) { index, cat ->
                             val categoryRequester = remember(cat.id) {
                                 categoryFocusRequesters.getOrPut(cat.id) { FocusRequester() }
                             }
                             GuideCategoryRow(
-                                label = if (cat.special == GuideSpecial.SEARCH && uiState.searchQuery.isNotBlank()) {
-                                    stringResource(R.string.iptv_guide_search_query, uiState.searchQuery)
-                                } else {
-                                    cat.special?.labelRes?.let { stringResource(it) } ?: cat.name
-                                },
+                                label = cat.special?.labelRes?.let { stringResource(it) } ?: cat.name,
                                 selected = cat.id == uiState.selectedCategoryId,
                                 focusRequester = categoryRequester,
                                 rightFocus = channelListFocus,
                                 // First category routes UP back to the active tab so the tabs stay reachable.
                                 upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null,
-                                leadingIcon = if (cat.special == GuideSpecial.SEARCH) Icons.Default.Search else null,
+                                leadingIcon = null,
                                 onFocused = {
                                     // A category can regain focus while the guide is being revealed,
                                     // while the left sidebar is closing, or while focus is being
@@ -890,8 +889,7 @@ fun LiveGuide(
                                 },
                                 // MENU hides a provider category. Shortcut visibility is managed in IPTV settings.
                                 onMenu = if (cat.special == null) { { viewModel.hideCategory(cat) } } else null,
-                                // F01: OK on "Search" opens the keyboard (focus alone never does).
-                                onClick = if (cat.special == GuideSpecial.SEARCH) { { searchDialogOpen = true } } else null,
+                                onClick = null,
                             )
                         }
                     }

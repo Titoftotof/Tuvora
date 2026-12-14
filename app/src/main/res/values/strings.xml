@@ -373,7 +373,7 @@
     <string name="appearance_settings_style_subtitle">Choose how the settings screens are presented</string>
     <string name="appearance_iptv_color_style">Live TV &amp; IPTV Colors</string>
     <string name="appearance_iptv_color_style_subtitle">Colors of the TV guide, movies, series and side menu. The layout stays the same.</string>
-    <string name="iptv_color_style_tivimate">TiviMate</string>
+    <string name="iptv_color_style_tivimate">Slate Blue</string>
     <string name="iptv_color_style_tivimate_desc">Slate greys with a light blue tint</string>
     <string name="iptv_color_style_deep_black">Deep Black</string>
     <string name="iptv_color_style_deep_black_desc">Neutral, deep blacks like the original app</string>
@@ -1052,13 +1052,13 @@
     <string name="layout_iptv_sidebar_mode_hub">Single IPTV menu</string>
     <string name="layout_iptv_sidebar_mode_hub_desc">Show one IPTV item opening the tabbed Live TV, Movies and Series hub.</string>
     <string name="layout_iptv_sidebar_mode_split">Live TV · Movies · Series</string>
-    <string name="layout_iptv_sidebar_mode_split_desc">Show Live TV, Movies and Series directly in the sidebar, TiviMate-style.</string>
+    <string name="layout_iptv_sidebar_mode_split_desc">Show Live TV, Movies and Series directly in the sidebar.</string>
     <string name="layout_iptv_guide_ok_action">OK button in TV guide</string>
     <string name="layout_iptv_guide_ok_action_dialog_title">OK button behavior in TV guide</string>
     <string name="layout_iptv_guide_ok_preview">Preview then fullscreen</string>
     <string name="layout_iptv_guide_ok_preview_desc">First press starts preview in the guide, second press opens fullscreen.</string>
     <string name="layout_iptv_guide_ok_fullscreen">Direct fullscreen</string>
-    <string name="layout_iptv_guide_ok_fullscreen_desc">A single OK press immediately opens the channel in fullscreen, TiviMate-style.</string>
+    <string name="layout_iptv_guide_ok_fullscreen_desc">A single OK press immediately opens the channel in fullscreen.</string>
     <string name="layout_iptv_start_on_live_tv">Start on Live TV</string>
     <string name="layout_iptv_start_on_live_tv_desc">Open the Live TV guide directly when launching the app.</string>
     <string name="layout_poster_labels">Show Poster Labels</string>
