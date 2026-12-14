@@ -5,6 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,8 +63,24 @@ internal fun focusScrollEffectiveOverflowPx(
     return focusScrollOverflowPx(fullHeightPx, collapsedHeightPx)
 }
 
+internal fun focusScrollClipHeightPx(
+    lineCount: Int,
+    maxLines: Int,
+    lastVisibleLineBottomPx: Int,
+    fallbackCollapsedHeightPx: Int,
+    fixedHeight: Boolean,
+): Int {
+    if (lineCount <= maxLines) return 0
+    return if (fixedHeight) {
+        lastVisibleLineBottomPx.coerceIn(1, fallbackCollapsedHeightPx.coerceAtLeast(1))
+    } else {
+        lastVisibleLineBottomPx.coerceAtLeast(1)
+    }
+}
+
 // Multi-line text clipped to maxLines that reveals the rest while focused, scrolling down, holding at the end, then returning to the top for a few passes before settling.
-// The box keeps a fixed height whether or not it is scrolling, so a fixed-height card can use this without the surrounding list reflowing as focus moves.
+// When fixedHeight is true, the box keeps a fixed height whether or not it is scrolling, so a fixed-height card can use this without the surrounding list reflowing as focus moves.
+// When fixedHeight is false, short descriptions wrap naturally (matching regular Text(maxLines)) and only descriptions exceeding maxLines are capped and scrolled.
 @Composable
 fun FocusScrollingText(
     text: String,
@@ -73,6 +90,7 @@ fun FocusScrollingText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     startDelayMillis: Long = DefaultFocusScrollStartDelayMillis,
+    fixedHeight: Boolean = true,
 ) {
     val density = LocalDensity.current
     val collapsedHeight = remember(style, maxLines, density) {
@@ -85,8 +103,8 @@ fun FocusScrollingText(
     }
     val fallbackCollapsedHeightPx = with(density) { collapsedHeight.roundToPx() }
 
-    var fullHeightPx by remember(text) { mutableIntStateOf(0) }
-    var measuredLineCount by remember(text) { mutableIntStateOf(0) }
+    var fullHeightPx by remember(text, maxLines, style) { mutableIntStateOf(0) }
+    var measuredLineCount by remember(text, maxLines, style) { mutableIntStateOf(0) }
     var measuredClipHeightPx by remember(text, maxLines, style) { mutableIntStateOf(0) }
     val clipHeightPx = if (measuredClipHeightPx > 0) measuredClipHeightPx else fallbackCollapsedHeightPx
     val clipHeightDp = with(density) { clipHeightPx.toDp() }
@@ -131,13 +149,25 @@ fun FocusScrollingText(
         }
     }
 
+    val outerModifier = if (fixedHeight) modifier.height(collapsedHeight) else modifier
+    val clipModifier = when {
+        fixedHeight -> Modifier
+            .height(clipHeightDp)
+            .clipToBounds()
+        measuredLineCount == 0 -> Modifier
+            .heightIn(max = collapsedHeight)
+            .clipToBounds()
+        measuredLineCount > maxLines -> Modifier
+            .heightIn(max = clipHeightDp)
+            .clipToBounds()
+        else -> Modifier
+    }
+
     Box(
-        modifier = modifier.height(collapsedHeight)
+        modifier = outerModifier
     ) {
         Box(
-            modifier = Modifier
-                .height(clipHeightDp)
-                .clipToBounds()
+            modifier = clipModifier
         ) {
             Text(
                 text = text,
@@ -150,11 +180,17 @@ fun FocusScrollingText(
                 onTextLayout = { layout ->
                     fullHeightPx = layout.size.height
                     measuredLineCount = layout.lineCount
-                    measuredClipHeightPx = if (layout.lineCount > maxLines) {
-                        layout.getLineBottom(maxLines - 1).toInt().coerceIn(1, fallbackCollapsedHeightPx)
-                    } else {
-                        0
-                    }
+                    measuredClipHeightPx = focusScrollClipHeightPx(
+                        lineCount = layout.lineCount,
+                        maxLines = maxLines,
+                        lastVisibleLineBottomPx = if (layout.lineCount > maxLines) {
+                            layout.getLineBottom(maxLines - 1).toInt()
+                        } else {
+                            0
+                        },
+                        fallbackCollapsedHeightPx = fallbackCollapsedHeightPx,
+                        fixedHeight = fixedHeight,
+                    )
                 }
             )
         }

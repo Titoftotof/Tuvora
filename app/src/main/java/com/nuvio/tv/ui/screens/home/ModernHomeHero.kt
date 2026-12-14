@@ -55,6 +55,8 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.nuvio.tv.LocalSidebarExpanded
+import com.nuvio.tv.ui.components.FocusScrollingText
 import com.nuvio.tv.ui.util.LocalRecompositionHighlighterEnabled
 import com.nuvio.tv.ui.util.contentTextDirection
 import com.nuvio.tv.ui.util.recompositionHighlighter
@@ -384,6 +386,7 @@ private fun HeroTitleContent(
     // Same idea as in HeroTitleBlock: only a flip of the result should recompose this content.
     val latestTrailerPlaying = rememberUpdatedState(trailerPlaying)
     val trailerPlayingValue by remember { derivedStateOf { latestTrailerPlaying.value() } }
+    val isSidebarExpanded = LocalSidebarExpanded.current
     val metaAlpha by animateFloatAsState(
         targetValue = if (trailerPlayingValue) 0f else 1f,
         animationSpec = tween(durationMillis = 480),
@@ -659,12 +662,17 @@ private fun HeroTitleContent(
         }
 
         preview.description?.takeIf { it.isNotBlank() }?.let { description ->
-            Text(
+            val descriptionStyle = remember(scaledDescriptionStyle, description) {
+                scaledDescriptionStyle.copy(textDirection = description.contentTextDirection())
+            }
+            FocusScrollingText(
                 text = description,
-                style = scaledDescriptionStyle.copy(textDirection = description.contentTextDirection()),
-                color = NuvioTheme.colors.TextPrimary,
+                focused = !trailerPlayingValue && !isSidebarExpanded,
+                style = descriptionStyle,
                 maxLines = descriptionMaxLines,
-                overflow = TextOverflow.Ellipsis,
+                color = NuvioTheme.colors.TextPrimary,
+                startDelayMillis = 4000L,
+                fixedHeight = false,
                 modifier = Modifier.graphicsLayer { alpha = metaAlpha }
             )
         }

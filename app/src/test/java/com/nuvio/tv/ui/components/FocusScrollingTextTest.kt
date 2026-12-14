@@ -68,4 +68,38 @@ class FocusScrollingTextTest {
             ),
         )
     }
+
+    @Test
+    fun `clip height clamps to fallback only in fixed height mode`() {
+        assertEquals(
+            0,
+            focusScrollClipHeightPx(
+                lineCount = 4,
+                maxLines = 4,
+                lastVisibleLineBottomPx = 140,
+                fallbackCollapsedHeightPx = 136,
+                fixedHeight = false,
+            ),
+        )
+        assertEquals(
+            136,
+            focusScrollClipHeightPx(
+                lineCount = 6,
+                maxLines = 4,
+                lastVisibleLineBottomPx = 140,
+                fallbackCollapsedHeightPx = 136,
+                fixedHeight = true,
+            ),
+        )
+        assertEquals(
+            140,
+            focusScrollClipHeightPx(
+                lineCount = 6,
+                maxLines = 4,
+                lastVisibleLineBottomPx = 140,
+                fallbackCollapsedHeightPx = 136,
+                fixedHeight = false,
+            ),
+        )
+    }
 }

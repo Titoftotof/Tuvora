@@ -177,7 +177,8 @@ fun HeroCarousel(
                 showImdbRatings = showImdbRatings,
                 showBackdrop = showBackdrop,
                 mdbListShowOnHero = mdbListShowOnHero,
-                mdbListRatingOrder = mdbListRatingOrder
+                mdbListRatingOrder = mdbListRatingOrder,
+                scrollDescription = isFocused
             )
         }
 
@@ -225,7 +226,8 @@ private fun HeroCarouselSlide(
     showImdbRatings: Boolean,
     showBackdrop: Boolean,
     mdbListShowOnHero: Boolean = false,
-    mdbListRatingOrder: List<String> = com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER
+    mdbListRatingOrder: List<String> = com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER,
+    scrollDescription: Boolean = false
 ) {
     val highlighterEnabled = LocalRecompositionHighlighterEnabled.current
     val context = LocalContext.current
@@ -387,14 +389,18 @@ private fun HeroCarouselSlide(
             }
 
             item.description?.takeIf { it.isNotBlank() }?.let { description ->
-                Text(
+                val bodyMedium = MaterialTheme.typography.bodyMedium
+                val descriptionStyle = remember(bodyMedium, description) {
+                    bodyMedium.copy(textDirection = description.contentTextDirection())
+                }
+                FocusScrollingText(
                     text = description,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        textDirection = description.contentTextDirection()
-                    ),
-                    color = NuvioTheme.colors.TextPrimary,
+                    focused = scrollDescription,
+                    style = descriptionStyle,
                     maxLines = 4,
-                    overflow = TextOverflow.Ellipsis
+                    color = NuvioTheme.colors.TextPrimary,
+                    startDelayMillis = 4000L,
+                    fixedHeight = false
                 )
             }
         }
