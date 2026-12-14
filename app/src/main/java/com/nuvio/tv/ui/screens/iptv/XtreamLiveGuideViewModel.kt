@@ -277,6 +277,12 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private var lastRawCategories: List<GuideCategory> = emptyList()
     private var lastCategoryAccountId: String? = null
 
+    // Caches so revisiting an account/category is instant (no spinner flash, no re-fetch).
+    // Declared before the first init block so any collector triggered during construction sees them initialized.
+    private val cacheCheckedAt = mutableMapOf<String, Long>()
+    private val categoriesCache = mutableMapOf<String, List<GuideCategory>>()   // accountId -> RAW provider cats (overlay applied at display)
+    private val channelsCache = mutableMapOf<String, List<GuideChannel>>()      // "accountId|categoryId"
+
     init {
         overlayRepository.ensureLoaded()
         overlayRepository.pull()
@@ -385,10 +391,6 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private val epgHistoryGate = kotlinx.coroutines.sync.Semaphore(EPG_HISTORY_PERMITS)
     private val epgAdmission = com.nuvio.tv.core.iptv.TileEpgAdmission()
 
-    // Caches so revisiting an account/category is instant (no spinner flash, no re-fetch).
-    private val cacheCheckedAt = mutableMapOf<String, Long>()
-    private val categoriesCache = mutableMapOf<String, List<GuideCategory>>()   // accountId -> RAW provider cats (overlay applied at display)
-    private val channelsCache = mutableMapOf<String, List<GuideChannel>>()      // "accountId|categoryId"
     init {
         viewModelScope.launch {
             var seen = emptyMap<com.nuvio.tv.core.iptv.IptvCatalogKey, Long>()
@@ -829,7 +831,9 @@ class XtreamLiveGuideViewModel @Inject constructor(
         full.filter { category ->
             when (val special = category.special) {
                 null -> acc.allowsCategory(XtreamAccount.TYPE_LIVE, category.id)
-                GuideSpecial.GROUP -> true
+                // Search is triggered from the guide header (never shown as a sidebar row), so it must
+                // remain active even if a previous build stored SEARCH in hiddenShortcutCategories.
+                GuideSpecial.SEARCH, GuideSpecial.GROUP -> true
                 else -> special.name !in hiddenShortcutCategories
             }
         }

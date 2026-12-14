@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.sync.AddonSyncMerge
 import com.nuvio.tv.core.sync.AddonSyncService
+import com.nuvio.tv.core.util.CoalescingWriter
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -138,6 +139,11 @@ class AddonRepositoryImpl(
     private val gson = Gson()
     private val manifestCache = mutableMapOf<String, Addon>()
     private val manifestCacheLock = Any()
+    private val manifestCacheWriter = CoalescingWriter(syncScope, TAG) {
+        val snapshot = synchronized(manifestCacheLock) { manifestCache.toMap() }
+        val prefs = context.getSharedPreferences(MANIFEST_CACHE_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(MANIFEST_CACHE_KEY, gson.toJson(snapshot)).commit()
+    }
     private val manifestCacheRevision = MutableStateFlow(0L)
     fun onDeviceSourcesChanged() { manifestCacheRevision.update { it + 1 } }
     @Volatile
@@ -223,7 +229,7 @@ class AddonRepositoryImpl(
         try {
             val prefs = context.getSharedPreferences(MANIFEST_CACHE_PREFS, Context.MODE_PRIVATE)
             if (prefs.contains(LEGACY_MANIFEST_CACHE_KEY)) {
-                prefs.edit().remove(LEGACY_MANIFEST_CACHE_KEY).apply()
+                prefs.edit().remove(LEGACY_MANIFEST_CACHE_KEY).commit()
             }
             val json = prefs.getString(MANIFEST_CACHE_KEY, null) ?: return@withContext
             val type = object : TypeToken<Map<String, Addon>>() {}.type
@@ -245,15 +251,7 @@ class AddonRepositoryImpl(
     }
 
     private fun persistManifestCacheToDisk() {
-        syncScope.launch {
-            try {
-                val snapshot = synchronized(manifestCacheLock) { manifestCache.toMap() }
-                val prefs = context.getSharedPreferences(MANIFEST_CACHE_PREFS, Context.MODE_PRIVATE)
-                prefs.edit().putString(MANIFEST_CACHE_KEY, gson.toJson(snapshot)).apply()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to persist manifest cache to disk", e)
-            }
-        }
+        manifestCacheWriter.request()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

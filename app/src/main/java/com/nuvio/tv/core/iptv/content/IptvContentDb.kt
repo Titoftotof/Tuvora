@@ -80,6 +80,10 @@ class IptvContentDb internal constructor(
         return decodeCacheString(raw)
     }
 
+    private val appContext: Context = context.applicationContext ?: context
+    @Volatile
+    private var activeHelper: SQLiteOpenHelper? = null
+
     // v4 (memory/catch-up pre-work, one migration): epg_programmes.has_archive, the
     // per-(playlist, channel) fetch-stamp table, and the Xtream channel flags. This helper
     // rebuilds on upgrade (everything here is a re-ingestable cache), so the bump IS the
@@ -88,14 +92,16 @@ class IptvContentDb internal constructor(
     // `generation` column in its primary key, so a refresh builds generation N+1 BESIDE the one
     // still being served and flips in one transaction (IngestWriter.finish). A crash before the
     // flip leaves the previous, complete catalog serving — the old clear-first ingest left it empty.
-    private val helper = object : SQLiteOpenHelper(context, "iptv_content.db", null, 5) {
+    private fun createHelper(name: String?): SQLiteOpenHelper = object : SQLiteOpenHelper(appContext, name, null, 5) {
         override fun onConfigure(db: SQLiteDatabase) {
             // WAL: browse/guide reads keep serving while a background ingest writes — the
             // default journal mode blocks every reader for the duration of each write
             // transaction, which on a budget box turns a catalog/EPG ingest into visible
             // UI stalls. NORMAL sync is safe: this whole DB is a re-ingestable cache.
-            db.enableWriteAheadLogging()
-            db.execSQL("PRAGMA synchronous=NORMAL")
+            if (name != null) {
+                db.enableWriteAheadLogging()
+                db.execSQL("PRAGMA synchronous=NORMAL")
+            }
         }
 
         override fun onCreate(db: SQLiteDatabase) {
@@ -136,43 +142,63 @@ class IptvContentDb internal constructor(
         }
     }
 
+    private fun prepareSchema(d: SQLiteDatabase) {
+        // One write transaction pins the primary (writable) connection. Android 7's SQLite
+        // reports an IF NOT EXISTS statement on an existing table as read-only, so with WAL
+        // on the framework routed it to a read-only pooled connection, which refused it.
+        d.beginTransaction()
+        try {
+            d.execSQL(EPG_META_DDL)
+            // B10/F14 map tables: IF NOT EXISTS on open, like epg_meta, so no version bump (which would
+            // drop every cached catalog). An empty map = fall back to the provider id (pre-B10).
+            EPG_MAP_DDL.forEach { d.execSQL(it) }
+            // B64: created lazily like epg_meta — a version bump would drop every cached catalog, and
+            // the old catalog is exactly what the legacy-id capture must read.
+            d.execSQL(ID_SCHEME_DDL)
+            val hasEpgTable = d.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'epg_programmes'",
+                null,
+            ).use { it.moveToFirst() }
+            if (hasEpgTable) d.execSQL(EPG_PRUNE_INDEX_DDL)
+            d.execSQL(LEGACY_IDS_DDL)
+            // B64 follow-up: ids are hashes now, so the source order needs its own column (rows read
+            // back in key order). Added in place, like the tables above; NULL on older rows = sid order.
+            for (table in ORDERED_TABLES) {
+                val has = d.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                    var found = false
+                    while (c.moveToNext()) if (c.getString(1) == "ord") found = true
+                    found
+                }
+                if (!has) d.execSQL("ALTER TABLE $table ADD COLUMN ord INTEGER")
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    private fun openAndPrepare(dbName: String?): SQLiteDatabase {
+        val h = createHelper(dbName)
+        return try {
+            h.writableDatabase.also { d ->
+                prepareSchema(d)
+                activeHelper = h
+            }
+        } catch (e: Throwable) {
+            runCatching { h.close() }
+            throw e
+        }
+    }
+
     // epg_meta is created lazily too, so existing v5 databases pick it up with no migration (a version
     // bump would drop every cached catalog).
     private val db: SQLiteDatabase by lazy {
-        helper.writableDatabase.also { d ->
-            // One write transaction pins the primary (writable) connection. Android 7's SQLite
-            // reports an IF NOT EXISTS statement on an existing table as read-only, so with WAL
-            // on the framework routed it to a read-only pooled connection, which refused it.
-            d.beginTransaction()
-            try {
-                d.execSQL(EPG_META_DDL)
-                // B10/F14 map tables: IF NOT EXISTS on open, like epg_meta, so no version bump (which would
-                // drop every cached catalog). An empty map = fall back to the provider id (pre-B10).
-                EPG_MAP_DDL.forEach { d.execSQL(it) }
-                // B64: created lazily like epg_meta — a version bump would drop every cached catalog, and
-                // the old catalog is exactly what the legacy-id capture must read.
-                d.execSQL(ID_SCHEME_DDL)
-                val hasEpgTable = d.rawQuery(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'epg_programmes'",
-                    null,
-                ).use { it.moveToFirst() }
-                if (hasEpgTable) d.execSQL(EPG_PRUNE_INDEX_DDL)
-                d.execSQL(LEGACY_IDS_DDL)
-                // B64 follow-up: ids are hashes now, so the source order needs its own column (rows read
-                // back in key order). Added in place, like the tables above; NULL on older rows = sid order.
-                for (table in ORDERED_TABLES) {
-                    val has = d.rawQuery("PRAGMA table_info($table)", null).use { c ->
-                        var found = false
-                        while (c.moveToNext()) if (c.getString(1) == "ord") found = true
-                        found
-                    }
-                    if (!has) d.execSQL("ALTER TABLE $table ADD COLUMN ord INTEGER")
-                }
-                d.setTransactionSuccessful()
-            } finally {
-                d.endTransaction()
-            }
-        }
+        CacheDbOpenRecoveryPolicy.openWithRecovery(
+            dbName = DB_NAME,
+            openDisk = { openAndPrepare(DB_NAME) },
+            deleteDisk = { appContext.deleteDatabase(DB_NAME) },
+            openInMemory = { openAndPrepare(null) },
+        )
     }
 
     suspend fun secureStorage() = withContext(Dispatchers.IO) { /* no-op: catalogues remain unencrypted */ }
@@ -1200,6 +1226,8 @@ class IptvContentDb internal constructor(
     }
 
     companion object {
+        internal const val DB_NAME = "iptv_content.db"
+
         /** Catalog tables whose rows carry their source position (`ord`, B64 follow-up). */
         private val ORDERED_TABLES = listOf("channels", "vod", "series")
 

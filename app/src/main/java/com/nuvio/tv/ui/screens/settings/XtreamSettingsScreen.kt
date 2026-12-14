@@ -730,15 +730,18 @@ private fun GuideCategoriesSettingsDialog(onDismiss: () -> Unit) {
         scrollable = true,
     ) {
         hidden?.let { hiddenCategories ->
-            GuideSpecial.entries.forEach { category ->
-                val label = category.labelRes ?: return@forEach
+            val configurableCategories = GuideSpecial.entries.filter {
+                it != GuideSpecial.SEARCH && it.labelRes != null
+            }
+            configurableCategories.forEachIndexed { index, category ->
+                val label = category.labelRes ?: return@forEachIndexed
                 val visible = category.name !in hiddenCategories
                 SettingsToggleRow(
                     title = stringResource(label),
                     subtitle = null,
                     checked = visible,
                     onToggle = { scope.launch { preferences.setCategoryVisible(category.name, !visible) } },
-                    modifier = if (category == GuideSpecial.SEARCH) Modifier.focusRequester(firstRow) else Modifier,
+                    modifier = if (index == 0) Modifier.focusRequester(firstRow) else Modifier,
                 )
             }
         }

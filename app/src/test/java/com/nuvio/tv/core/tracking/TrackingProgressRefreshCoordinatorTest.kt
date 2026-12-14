@@ -3,6 +3,8 @@ package com.nuvio.tv.core.tracking
 import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.model.WatchedItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -39,6 +41,30 @@ class TrackingProgressRefreshCoordinatorTest {
         assertEquals(TrackingRefreshIntent.INVALIDATED, simkl.lastIntent)
         assertEquals(listOf(TrackingProviderId.TRAKT), failures.map { it.providerId })
         assertTrue(failures.single().cause === traktFailure)
+    }
+
+    @Test
+    fun `runs the sweep on its own dispatcher, never the caller's thread`() = runTest {
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "tracking-refresh-test")
+        }
+        val dispatcher = executor.asCoroutineDispatcher()
+        try {
+            val provider = FakeProgressProvider(TrackingProviderId.SIMKL, authenticated = true)
+            val coordinator = TrackingProgressRefreshCoordinator(
+                TrackingProgressProviderRegistry(setOf(provider)),
+                dispatcher
+            )
+
+            coordinator.refreshConnected(TrackingRefreshIntent.AUTOMATIC)
+
+            assertTrue(
+                "Expected sweep on test dispatcher thread, was ${provider.lastRefreshThread}",
+                provider.lastRefreshThread?.startsWith("tracking-refresh-test") == true
+            )
+        } finally {
+            dispatcher.close()
+        }
     }
 
     @Test
@@ -103,6 +129,7 @@ class TrackingProgressRefreshCoordinatorTest {
         override val watchedItems = flowOf(emptyList<WatchedItem>())
         var refreshCount = 0
         var lastIntent: TrackingRefreshIntent? = null
+        var lastRefreshThread: String? = null
 
         override fun episodeProgress(contentId: String): Flow<Map<Pair<Int, Int>, WatchProgress>> =
             flowOf(emptyMap())
@@ -124,6 +151,7 @@ class TrackingProgressRefreshCoordinatorTest {
         override suspend fun refresh(intent: TrackingRefreshIntent) {
             refreshCount += 1
             lastIntent = intent
+            lastRefreshThread = Thread.currentThread().name
             refreshFailure?.let { throw it }
         }
 

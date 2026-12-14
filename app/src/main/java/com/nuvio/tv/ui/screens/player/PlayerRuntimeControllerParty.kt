@@ -199,12 +199,16 @@ internal fun PlayerRuntimeController.partyBaseRate(): Float =
 
 /** A local control (play/pause, seek, speed) on the party's media becomes the room's state. */
 internal fun PlayerRuntimeController.publishPartyPlayback(
-    positionMs: Long = currentPlaybackPositionMs() ?: 0L,
-    rate: Float = partyBaseRate(),
-    paused: Boolean = !hasActivePlayIntent(),
+    positionMs: Long? = null,
+    rate: Float? = null,
+    paused: Boolean? = null,
 ) {
     if (!isPartySynced) return
-    party.publishPlayback(paused = paused, positionMs = positionMs, rate = rate)
+    party.publishPlayback(
+        paused = paused ?: !hasActivePlayIntent(),
+        positionMs = positionMs ?: currentPlaybackPositionMs() ?: 0L,
+        rate = rate ?: partyBaseRate(),
+    )
 }
 
 internal fun PlayerRuntimeController.partyResumePositionMs(): Long? =
