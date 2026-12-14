@@ -1175,7 +1175,10 @@ fun LiveGuide(
                 Box(Modifier.fillMaxSize().background(Color.Black))
             }
             if (playbackUi?.spinnerVisible == true) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center))
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = TiviMateStyle.Accent,
+                )
             }
             if (fullscreen && controlsVisible) {
                 // The focused channel is the AIMED one during a settled zap; it converges with
@@ -1345,13 +1348,6 @@ fun LiveGuide(
                     selectedCategoryId = uiState.selectedCategoryId,
                     onSelectCategory = { viewModel.selectCategory(it) },
                     nowMs = nowMs,
-                )
-            }
-            playbackUi?.bottomStatusCode?.takeIf { !fullscreen }?.let { status ->
-                LiveRetryStatus(
-                    message = status.name.lowercase().replace('_', ' '),
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                        .padding(bottom = NuvioTheme.spacing.lg),
                 )
             }
         }
@@ -2125,35 +2121,6 @@ internal fun PreviewInfoPane(
             color = TiviMateStyle.TextMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-/** Bottom-of-video, non-terminal live reconnect notice. The guide remains navigable while it runs. */
-@Composable
-private fun LiveRetryStatus(
-    message: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.82f))
-            .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
-    ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(18.dp),
-            color = TiviMateStyle.Accent,
-            strokeWidth = 2.dp,
-        )
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
