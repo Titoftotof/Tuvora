@@ -234,7 +234,8 @@ class ProfileSettingsSyncService @Inject constructor(
         "trakt_settings",
         "debrid_settings",
         "animeskip_settings",
-        "track_preference"
+        "track_preference",
+        com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE
     )
 
     init {
@@ -357,13 +358,29 @@ class ProfileSettingsSyncService @Inject constructor(
 
                     if (options.copySettings) {
                         // A profile copy is local. Publishing happens after the copy completes.
-                        val targetFeatures = exportSettingsBlob(sourceProfileId)["features"]?.jsonObject
+                        val exportedFeatures = exportSettingsBlob(sourceProfileId)["features"]?.jsonObject
                             ?: error("Source TV settings are unavailable")
+                        val targetFeatures = if (options.copyIptv) {
+                            exportedFeatures
+                        } else {
+                            buildJsonObject {
+                                exportedFeatures.forEach { (feature, value) ->
+                                    if (feature != com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE) {
+                                        put(feature, value)
+                                    }
+                                }
+                            }
+                        }
 
                         applySettingsBlob(
                             profileId = targetProfileId,
                             featuresJson = targetFeatures,
                             signature = buildSettingsSignature(targetFeatures)
+                        )
+                        copyHomeCatalogLayoutLocally(
+                            sourceProfileId = sourceProfileId,
+                            targetProfileId = targetProfileId,
+                            includeContributedRows = options.copyIptv
                         )
                     }
 
@@ -535,6 +552,47 @@ class ProfileSettingsSyncService @Inject constructor(
             (targetCategories + sourceCategories).distinctBy { Triple(it.providerId, it.contentType, it.categoryId) }
                 .mapIndexed { index, selection -> selection.copy(order = index) }
         )
+    }
+
+    private suspend fun copyHomeCatalogLayoutLocally(
+        sourceProfileId: Int,
+        targetProfileId: Int,
+        includeContributedRows: Boolean
+    ) {
+        val sourcePrefs = profileDataStoreFactory.get(sourceProfileId, "layout_settings").data.first()
+        val gson = com.google.gson.Gson()
+        val orderKey = stringPreferencesKey("home_catalog_order_keys")
+        val disabledKey = stringPreferencesKey("disabled_home_catalog_keys")
+        val titlesKey = stringPreferencesKey("custom_catalog_titles")
+
+        fun filterKeyList(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            if (includeContributedRows) return raw
+            val parsed = runCatching {
+                gson.fromJson(raw, Array<String>::class.java)?.toList()
+            }.getOrNull() ?: return raw
+            val filtered = parsed.filterNot(com.nuvio.tv.core.contracts.ContributedRows::isContributedHomeKey)
+            return if (filtered.isEmpty()) null else gson.toJson(filtered)
+        }
+
+        fun filterTitleMap(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            if (includeContributedRows) return raw
+            val type = object : com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
+            val parsed = runCatching { gson.fromJson<Map<String, String>>(raw, type) }.getOrNull() ?: return raw
+            val filtered = parsed.filterKeys { !com.nuvio.tv.core.contracts.ContributedRows.isContributedHomeKey(it) }
+            return if (filtered.isEmpty()) null else gson.toJson(filtered)
+        }
+
+        val copiedOrder = filterKeyList(sourcePrefs[orderKey])
+        val copiedDisabled = filterKeyList(sourcePrefs[disabledKey])
+        val copiedTitles = filterTitleMap(sourcePrefs[titlesKey])
+
+        profileDataStoreFactory.get(targetProfileId, "layout_settings").edit { targetPrefs ->
+            if (copiedOrder != null) targetPrefs[orderKey] = copiedOrder else targetPrefs.remove(orderKey)
+            if (copiedDisabled != null) targetPrefs[disabledKey] = copiedDisabled else targetPrefs.remove(disabledKey)
+            if (copiedTitles != null) targetPrefs[titlesKey] = copiedTitles else targetPrefs.remove(titlesKey)
+        }
     }
 
     private suspend fun copyProviderCredentialsLocally(sourceProfileId: Int, targetProfileId: Int) {

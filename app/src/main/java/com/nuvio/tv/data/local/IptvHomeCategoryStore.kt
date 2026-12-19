@@ -30,7 +30,7 @@ class IptvHomeCategoryStore @Inject constructor(
     private val selectionsKey = stringPreferencesKey("iptv_home_category_selections")
 
     companion object {
-        private const val FEATURE = "iptv_home_categories"
+        const val FEATURE = "iptv_home_categories"
     }
 
     private fun store(pid: Int = profileManager.activeProfileId.value) = factory.get(pid, FEATURE)

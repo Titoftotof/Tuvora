@@ -56,11 +56,12 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
                 changed = true
             }
         }
-        // a newly declared row needs its place in the order (a removed one just stops matching)
-        val order = contributedRowKeys()
-        order.filter { it !in catalogOrder }.forEach { catalogOrder.add(it); changed = true }
-        if (catalogOrder.removeAll { ContributedRows.isContributedHomeKey(it) && it !in order }) changed = true
+        // Keep contributed rows in their saved homeCatalogOrderKeys position even when they land after cold start.
     }
+    val beforeOrder = synchronized(catalogStateLock) { catalogOrder.toList() }
+    rebuildCatalogOrder(addonsCache)
+    val afterOrder = synchronized(catalogStateLock) { catalogOrder.toList() }
+    if (beforeOrder != afterOrder) changed = true
     if (changed) scheduleUpdateCatalogRows()
 }
 

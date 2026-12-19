@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.sync
 
+import com.nuvio.tv.core.contracts.ContributedRows
+import com.nuvio.tv.core.iptv.home.IptvHomeCategorySelection
 import com.nuvio.tv.data.mediaserver.ServerCatalog
 import com.nuvio.tv.domain.model.catalogTypeKey
 import com.nuvio.tv.domain.model.catalogRowLegacyKey
@@ -34,12 +36,20 @@ internal fun homeCollectionKey(collectionId: String): String {
     return "collection_${collectionId}"
 }
 
-internal fun List<String>.withLocalServerKeys(local: List<String>): List<String> =
-    local.withIndex()
-        .filter { ServerCatalog.isServerKey(it.value) }
-        .fold(filterNot(ServerCatalog::isServerKey).toMutableList()) { keys, (index, key) ->
+internal fun shouldPreserveLocalKeyOnRemoteApply(
+    key: String,
+    remoteHasContributedKeys: Boolean
+): Boolean = ServerCatalog.isServerKey(key) ||
+    (!remoteHasContributedKeys && ContributedRows.isContributedHomeKey(key))
+
+internal fun List<String>.withLocalServerKeys(local: List<String>): List<String> {
+    val remoteHasContributed = any(ContributedRows::isContributedHomeKey)
+    return local.withIndex()
+        .filter { shouldPreserveLocalKeyOnRemoteApply(it.value, remoteHasContributed) }
+        .fold(filterNot { shouldPreserveLocalKeyOnRemoteApply(it, remoteHasContributed) }.toMutableList()) { keys, (index, key) ->
             keys.apply { add(index.coerceAtMost(size), key) }
         }
+}
 
 internal fun homeLegacyDisabledCatalogKey(
     addonBaseUrl: String,
@@ -69,7 +79,8 @@ internal fun isHomeCatalogDisabled(
 internal fun buildHomeCatalogSyncPayload(
     addons: List<Addon>,
     collections: List<Collection>,
-    localState: LocalHomeCatalogSettingsState
+    localState: LocalHomeCatalogSettingsState,
+    iptvHomeCategories: List<IptvHomeCategorySelection> = emptyList()
 ): SyncHomeCatalogPayload {
     val catalogEntries = buildCatalogEntries(addons)
     val collectionEntries = collections.map { collection ->
@@ -79,9 +90,26 @@ internal fun buildHomeCatalogSyncPayload(
             collectionId = collection.id
         )
     }
-    val entryByKey = (catalogEntries + collectionEntries).associateBy { it.key }
+    val contributedEntries = iptvHomeCategories
+        .asSequence()
+        .filter { it.enabled }
+        .sortedBy { it.order }
+        .map { selection ->
+            val key = ContributedRows.homeKey(selection.rowKey, selection.contentType.rawType)
+            HomeCatalogSyncEntry(
+                key = key,
+                addonId = ContributedRows.ADDON_ID,
+                type = selection.contentType.rawType,
+                catalogId = selection.rowKey,
+                catalogName = selection.categoryName
+            )
+        }
+        .distinctBy { it.key }
+        .toList()
+    val entryByKey = (catalogEntries + collectionEntries + contributedEntries).associateBy { it.key }
     val catalogKeys = catalogEntries.map { it.key }
     val collectionKeys = collectionEntries.map { it.key }
+    val contributedKeys = contributedEntries.map { it.key }
 
     val savedValid = localState.orderKeys
         .asSequence()
@@ -91,7 +119,8 @@ internal fun buildHomeCatalogSyncPayload(
     val savedSet = savedValid.toSet()
     val mergedOrder = savedValid +
         catalogKeys.filterNot { it in savedSet } +
-        collectionKeys.filterNot { it in savedSet }
+        collectionKeys.filterNot { it in savedSet } +
+        contributedKeys.filterNot { it in savedSet }
 
     val items = mergedOrder.mapIndexedNotNull { index, key ->
         val entry = entryByKey[key] ?: return@mapIndexedNotNull null

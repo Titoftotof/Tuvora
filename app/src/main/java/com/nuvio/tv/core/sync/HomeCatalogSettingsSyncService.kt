@@ -4,6 +4,7 @@ import android.util.Log
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.CollectionsDataStore
+import com.nuvio.tv.data.local.IptvHomeCategoryStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.remote.supabase.SupabaseHomeCatalogSettingsBlob
 import com.nuvio.tv.domain.model.AuthState
@@ -77,6 +78,7 @@ class HomeCatalogSettingsSyncService @Inject constructor(
     private val profileManager: ProfileManager,
     private val addonRepository: AddonRepository,
     private val collectionsDataStore: CollectionsDataStore,
+    private val iptvHomeCategoryStore: IptvHomeCategoryStore,
     private val syncClientIdentity: SyncClientIdentity
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -200,7 +202,12 @@ class HomeCatalogSettingsSyncService @Inject constructor(
     private suspend fun loadLocalPayload(): SyncHomeCatalogPayload {
         val addons = addonRepository.getInstalledAddons().first().enabledAddons()
         val collections = collectionsDataStore.getCurrentCollections()
-        return layoutPreferenceDataStore.exportCatalogSettingsToSyncPayload(addons, collections)
+        val iptvHomeCategories = iptvHomeCategoryStore.getSelectionsForProfile(profileManager.activeProfileId.value)
+        return layoutPreferenceDataStore.exportCatalogSettingsToSyncPayload(
+            addons = addons,
+            collections = collections,
+            iptvHomeCategories = iptvHomeCategories
+        )
     }
 
     private suspend fun pushPayload(syncScope: HomeCatalogSyncScope, payload: SyncHomeCatalogPayload) {

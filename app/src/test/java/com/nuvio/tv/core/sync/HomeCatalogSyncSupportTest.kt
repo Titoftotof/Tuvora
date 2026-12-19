@@ -1,5 +1,8 @@
 package com.nuvio.tv.core.sync
 
+import com.nuvio.tv.core.contracts.ContributedRows
+import com.nuvio.tv.core.iptv.home.IptvHomeCategorySelection
+import com.nuvio.tv.core.iptv.home.IptvHomeContentType
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.AddonResource
 import com.nuvio.tv.domain.model.CatalogDescriptor
@@ -191,6 +194,87 @@ class HomeCatalogSyncSupportTest {
         assertTrue(payload.items.last().isCollection)
         assertEquals("col-1", payload.items.last().collectionId)
         assertFalse(payload.items.last().enabled)
+    }
+
+    @Test
+    fun `build payload includes enabled iptv home categories in saved order and omits disabled selections`() {
+        val addon = testAddon(
+            id = "com.test.addon",
+            baseUrl = "https://example.com/manifest.json",
+            catalogs = listOf(
+                CatalogDescriptor(
+                    type = ContentType.MOVIE,
+                    id = "top",
+                    name = "Top",
+                    showInHome = true,
+                    hasExplicitShowInHome = true
+                )
+            )
+        )
+        val moviesRow = IptvHomeCategorySelection(
+            providerId = "prov-1",
+            providerName = "Mon IPTV",
+            contentType = IptvHomeContentType.MOVIES,
+            categoryId = "42",
+            categoryName = "Films FR",
+            enabled = true,
+            order = 0
+        )
+        val disabledRow = IptvHomeCategorySelection(
+            providerId = "prov-1",
+            providerName = "Mon IPTV",
+            contentType = IptvHomeContentType.SERIES,
+            categoryId = "99",
+            categoryName = "Séries Cachées",
+            enabled = false,
+            order = 1
+        )
+        val moviesKey = ContributedRows.homeKey(moviesRow.rowKey, moviesRow.contentType.rawType)
+        val addonKey = homeCatalogKey("com.test.addon", "movie", "top")
+
+        val payload = buildHomeCatalogSyncPayload(
+            addons = listOf(addon),
+            collections = emptyList(),
+            localState = LocalHomeCatalogSettingsState(
+                orderKeys = listOf(moviesKey, addonKey),
+                customTitles = mapOf(moviesKey to "Ciné FR")
+            ),
+            iptvHomeCategories = listOf(moviesRow, disabledRow)
+        )
+
+        assertEquals(2, payload.items.size)
+        assertEquals(ContributedRows.ADDON_ID, payload.items[0].addonId)
+        assertEquals("movie", payload.items[0].type)
+        assertEquals(moviesRow.rowKey, payload.items[0].catalogId)
+        assertEquals(0, payload.items[0].order)
+        assertEquals("Ciné FR", payload.items[0].customTitle)
+        assertTrue(payload.items[0].enabled)
+        assertEquals(
+            moviesKey,
+            homeCatalogKey(payload.items[0].addonId, payload.items[0].type, payload.items[0].catalogId)
+        )
+        assertEquals("com.test.addon", payload.items[1].addonId)
+    }
+
+    @Test
+    fun `withLocalServerKeys preserves local iptv rows when remote lacks contributed keys and uses remote order once present`() {
+        val iptvA = ContributedRows.homeKey("iptv:movies:abc:1", "movie")
+        val iptvB = ContributedRows.homeKey("iptv:series:abc:2", "series")
+        val addonKey = homeCatalogKey("com.test.addon", "movie", "top")
+        val serverKey = "server.plex_movie_recent"
+
+        val legacyRemote = listOf(addonKey)
+        val localOrder = listOf(iptvA, serverKey, addonKey, iptvB)
+        assertEquals(
+            listOf(iptvA, serverKey, addonKey, iptvB),
+            legacyRemote.withLocalServerKeys(localOrder)
+        )
+
+        val syncedRemote = listOf(addonKey, iptvB, iptvA)
+        assertEquals(
+            listOf(addonKey, serverKey, iptvB, iptvA),
+            syncedRemote.withLocalServerKeys(localOrder)
+        )
     }
 
     private fun testAddon(

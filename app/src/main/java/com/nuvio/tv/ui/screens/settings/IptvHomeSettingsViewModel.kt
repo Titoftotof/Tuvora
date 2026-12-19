@@ -33,7 +33,8 @@ class IptvHomeSettingsViewModel @Inject constructor(
     private val accounts: XtreamAccountStore,
     private val selections: IptvHomeCategoryStore,
     private val clients: IptvClientFactory,
-    private val layout: com.nuvio.tv.data.local.LayoutPreferenceDataStore
+    private val layout: com.nuvio.tv.data.local.LayoutPreferenceDataStore,
+    private val homeCatalogSettingsSyncService: com.nuvio.tv.core.sync.HomeCatalogSettingsSyncService
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(IptvHomeSettingsState(profiles.activeProfileId.value))
     val state = mutableState.asStateFlow()
@@ -88,8 +89,12 @@ class IptvHomeSettingsViewModel @Inject constructor(
 
     fun toggle(row: IptvHomeCategorySelection) = mutate { pid ->
         if (state.value.selections.any { it.rowKey == row.rowKey && it.enabled } ||
-            accounts.accountsForProfile(pid).any { it.id == row.providerId && it.enabled })
+            accounts.accountsForProfile(pid).any { it.id == row.providerId && it.enabled }) {
             selections.toggleForProfile(pid, row)
+            if (profiles.activeProfileId.value == pid) {
+                homeCatalogSettingsSyncService.triggerPush()
+            }
+        }
     }
 
     fun move(row: IptvHomeCategorySelection, direction: Int) = mutate { pid ->
@@ -101,7 +106,10 @@ class IptvHomeSettingsViewModel @Inject constructor(
         val slots = reordered.indices.filter { reordered[it] in keys }
         slots.forEachIndexed { index, slot -> reordered[slot] = keys[index] }
         reordered.addAll(keys.drop(slots.size))
-        if (profiles.activeProfileId.value == pid) layout.setHomeCatalogOrderKeys(reordered)
+        if (profiles.activeProfileId.value == pid) {
+            layout.setHomeCatalogOrderKeys(reordered)
+            homeCatalogSettingsSyncService.triggerPush()
+        }
     }
 
     private fun mutate(block: suspend (Int) -> Unit) {

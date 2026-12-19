@@ -361,6 +361,57 @@ class ProfileSettingsPluginSyncTest {
         assertEquals("""["https://primary"]""", harness.store(2, "addon_preferences").value[urls])
     }
 
+    @Test
+    fun `iptv home categories sync per profile independently and preserve local when missing from older cloud blob`() = runTest(dispatcher) {
+        val harness = harness(profileId = 1)
+        val categoriesKey = stringPreferencesKey("iptv_home_category_selections")
+        val p1Json = """[{"provider_id":"p1","provider_name":"IPTV","content_type":"movies","category_id":"10","category_name":"Action","enabled":true,"order":0}]"""
+        val p2Json = """[{"provider_id":"p1","provider_name":"IPTV","content_type":"series","category_id":"20","category_name":"Séries","enabled":true,"order":0}]"""
+
+        harness.store(1, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).edit { it[categoriesKey] = p1Json }
+        harness.store(2, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).edit { it[categoriesKey] = p2Json }
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+
+        harness.store(1, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).edit { it.clear() }
+        assertTrue(harness.service.pullCurrentProfileFromRemote().getOrThrow())
+        assertEquals(p1Json, harness.store(1, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).value[categoriesKey])
+        assertEquals(p2Json, harness.store(2, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).value[categoriesKey])
+
+        // Older remote blob without iptv_home_categories preserves local selection
+        harness.remote[1] = settings(grouping(true))
+        harness.service.pullCurrentProfileFromRemote().getOrThrow()
+        assertEquals(p1Json, harness.store(1, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).value[categoriesKey])
+    }
+
+    @Test
+    fun `copy profile copies home catalog order and keeps iptv categories gated by copyIptv`() = runTest(dispatcher) {
+        val harness = harness()
+        val orderKey = stringPreferencesKey("home_catalog_order_keys")
+        val iptvKey = com.nuvio.tv.core.contracts.ContributedRows.homeKey("iptv:movies:abc:10", "movie")
+        val addonKey = "addon_movie_top"
+        val categoriesKey = stringPreferencesKey("iptv_home_category_selections")
+        val p1Categories = """[{"provider_id":"p1","provider_name":"IPTV","content_type":"movies","category_id":"10","category_name":"Action","enabled":true,"order":0}]"""
+
+        harness.store(1, "layout_settings").edit { it[orderKey] = """["$iptvKey","$addonKey"]""" }
+        harness.store(1, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).edit { it[categoriesKey] = p1Categories }
+
+        // copySettings without copyIptv: copies addon order, excludes IPTV rows and IPTV category store
+        harness.service.copyProfileSetup(
+            1, 2,
+            com.nuvio.tv.core.profile.ProfileCopyOptions(copySettings = true, copyIptv = false)
+        ).getOrThrow()
+        assertEquals("""["$addonKey"]""", harness.store(2, "layout_settings").value[orderKey])
+        assertEquals(null, harness.store(2, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).value[categoriesKey])
+
+        // copySettings + copyIptv: copies full order including IPTV rows
+        harness.service.copyProfileSetup(
+            1, 2,
+            com.nuvio.tv.core.profile.ProfileCopyOptions(copySettings = true, copyIptv = true)
+        ).getOrThrow()
+        assertEquals("""["$iptvKey","$addonKey"]""", harness.store(2, "layout_settings").value[orderKey])
+        assertTrue(harness.store(2, com.nuvio.tv.data.local.IptvHomeCategoryStore.FEATURE).value[categoriesKey]!!.contains("Action"))
+    }
+
     private fun harness(profileId: Int = 1, authenticated: Boolean = false): Harness {
         val stores = mutableMapOf<Pair<Int, String>, TestPreferencesStore>()
         val factory = mockk<ProfileDataStoreFactory>()
