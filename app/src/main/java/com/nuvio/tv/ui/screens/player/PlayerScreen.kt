@@ -1768,7 +1768,10 @@ private fun ExoPlayerSurface(
     }
 
     DisposableEffect(playerView) {
-        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        val listener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (left == oldLeft && top == oldTop && right == oldRight && bottom == oldBottom) {
+                return@OnLayoutChangeListener
+            }
             playerView.post {
                 playerView.syncExoSurfaceLayout(
                     tunnelingEnabled = latestTunnelingEnabled,

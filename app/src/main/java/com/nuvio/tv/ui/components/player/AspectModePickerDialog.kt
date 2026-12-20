@@ -31,6 +31,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.*
 import com.nuvio.tv.R
 import com.nuvio.tv.core.picture.AspectMode
+import com.nuvio.tv.ui.theme.NuvioTheme
 
 /** Modal focus/Back ownership, with the picture left visible for immediate comparison. */
 @Composable
@@ -41,6 +42,7 @@ internal fun AspectModePickerDialog(
     onDismiss: () -> Unit,
     tunnelingEnabled: Boolean = false,
 ) {
+    val colors = NuvioTheme.colors
     val modes = if (tunnelingEnabled) listOf(AspectMode.ORIGINAL, AspectMode.STRETCH) else AspectMode.entries
     val initialFocus = remember { FocusRequester() }
     // Keep the initial requester on the same row when selection changes.
@@ -54,13 +56,13 @@ internal fun AspectModePickerDialog(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 Modifier.width(360.dp).fillMaxHeight()
-                    .background(Color(0xED142432))
+                    .background(colors.BackgroundElevated.copy(alpha = 0.94f))
                     .padding(horizontal = 20.dp, vertical = 24.dp)
             ) {
                 Text(
                     stringResource(R.string.player_more_aspect_ratio),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White,
+                    color = colors.TextPrimary,
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
                 Column(
@@ -80,7 +82,7 @@ internal fun AspectModePickerDialog(
                     Text(
                         stringResource(R.string.player_aspect_tunneling_modes),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = colors.TextSecondary,
                         modifier = Modifier.padding(top = 12.dp)
                     )
                 }
@@ -105,8 +107,15 @@ private fun AspectModeRow(
     modifier: Modifier = Modifier,
     isMode: Boolean = true,
 ) {
+    val colors = NuvioTheme.colors
     var focused by remember { mutableStateOf(false) }
-    val foreground = if (focused) Color(0xFF142432) else Color.White
+    val rowShape = RoundedCornerShape(10.dp)
+    val labelColor = if (focused) colors.FocusContent else colors.TextPrimary
+    val iconTint = when {
+        focused -> colors.FocusContent
+        selected -> colors.Secondary
+        else -> colors.TextSecondary
+    }
     Card(
         onClick = onClick,
         modifier = modifier.fillMaxWidth()
@@ -118,10 +127,16 @@ private fun AspectModeRow(
                 }
             },
         colors = CardDefaults.colors(
-            containerColor = Color.Transparent,
-            focusedContainerColor = Color.White,
+            containerColor = if (selected) colors.Secondary.copy(alpha = 0.18f) else Color.Transparent,
+            focusedContainerColor = colors.FocusBackground,
         ),
-        shape = CardDefaults.shape(shape = RoundedCornerShape(6.dp)),
+        border = CardDefaults.border(
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
+                shape = rowShape,
+            ),
+        ),
+        shape = CardDefaults.shape(shape = rowShape),
         scale = CardDefaults.scale(focusedScale = 1f),
     ) {
         Row(
@@ -132,10 +147,10 @@ private fun AspectModeRow(
             if (isMode) Icon(
                 if (selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
                 contentDescription = null,
-                tint = foreground,
+                tint = iconTint,
                 modifier = Modifier.size(24.dp)
             )
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = foreground)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = labelColor)
         }
     }
 }

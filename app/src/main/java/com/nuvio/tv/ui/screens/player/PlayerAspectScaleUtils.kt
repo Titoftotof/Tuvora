@@ -31,6 +31,11 @@ internal fun applyExoAspectMode(playerView: PlayerView, mode: AspectMode, zoom: 
     val viewAspect = readViewAspectRatio(playerView.width, playerView.height)
     val videoAspect = readExoVideoAspectRatio(playerView)
 
+    val prevScaleX = targetView.scaleX
+    val prevScaleY = targetView.scaleY
+    val prevTranslationX = targetView.translationX
+    val prevTranslationY = targetView.translationY
+
     resetAspectTransform(playerView)
     contentFrame?.let(::resetAspectTransform)
     surfaceView?.let(::resetAspectTransform)
@@ -41,6 +46,22 @@ internal fun applyExoAspectMode(playerView: PlayerView, mode: AspectMode, zoom: 
     val z = VideoZoomPolicy.normalize(zoom)
     targetView.translationX += z.panX * targetView.width * targetView.scaleX
     targetView.translationY += z.panY * targetView.height * targetView.scaleY
+
+    val transformChanged = targetView.scaleX != prevScaleX ||
+        targetView.scaleY != prevScaleY ||
+        targetView.translationX != prevTranslationX ||
+        targetView.translationY != prevTranslationY
+
+    if (transformChanged) {
+        // Force SurfaceView/ViewRootImpl traversal + draw sync so paused frames rescale
+        // immediately even when no new video frames are being queued and a Dialog window is open.
+        targetView.invalidate()
+        surfaceView?.let { surface ->
+            surface.invalidate()
+            surface.requestLayout()
+        }
+        playerView.invalidate()
+    }
 }
 
 internal fun applyAspectMode(playerView: PlayerView, mode: AspectMode) {
