@@ -301,20 +301,22 @@ object NuvioExoPlayerPerformanceHelper {
             // where RAM is scarce. The low-tier selector now comes from the PlayerMemoryBudget port
             // (same device tier that sizes the mpv demuxer + image caches); absent a budget, not-low
             // is the existing default for unknown.
-            val low = budget?.isLowMemoryTier() ?: false
             val maxHeap = Runtime.getRuntime().maxMemory()
-            val target = budget?.exoTargetBufferBytes(maxHeap)
-                ?: (maxHeap / 4).coerceIn(40L * 1024 * 1024, 100L * 1024 * 1024).toInt()
+            val plan = VodStockLoadControlPolicy.plan(
+                lowMemoryTier = budget?.isLowMemoryTier() ?: false,
+                targetBufferBytes = budget?.exoTargetBufferBytes(maxHeap)
+                    ?: VodStockLoadControlPolicy.fallbackTargetBytes(maxHeap),
+            )
             DefaultLoadControl.Builder()
-                .setTargetBufferBytes(target)
+                .setTargetBufferBytes(plan.targetBufferBytes)
                 // Pinned to media3 1.8.0's default; see the enabled branch above — the heap/4
                 // budget is only a real ceiling while this stays false.
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setPrioritizeTimeOverSizeThresholds(plan.prioritizeTimeOverSizeThresholds)
                 .setBufferDurationsMs(
-                    DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                    if (low) 45_000 else 70_000,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    5_000
+                    plan.minBufferMs,
+                    plan.maxBufferMs,
+                    plan.bufferForPlaybackMs,
+                    plan.bufferForPlaybackAfterRebufferMs
                 )
                 .build()
         }

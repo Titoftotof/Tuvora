@@ -61,9 +61,10 @@ class XtreamTmdbResolver @Inject constructor(
     private val index: XtreamMatchIndex,
     private val sync: XtreamMatchSyncService,
     private val accountStore: XtreamAccountStore,
+    private val playbackActivity: com.nuvio.tv.core.player.PlaybackActivityTracker? = null,
 ) {
     private val buildLock = Mutex()
-    private val inFlightBuilds = mutableMapOf<String, CompletableDeferred<Unit>>()
+    private val inFlightBuilds = mutableMapOf<String, CompletableDeferred<Boolean>>()
     private val lastFailedBuildMs = mutableMapOf<String, Long>()
     private val buildBackoffPrefs by lazy {
         context.getSharedPreferences(BUILD_BACKOFF_PREFS, Context.MODE_PRIVATE)
@@ -138,11 +139,32 @@ class XtreamTmdbResolver @Inject constructor(
                     // Respect the playlist's content types: get_vod_streams is the single largest
                     // fetch the app makes (~15 MB on a 60k panel, whole catalog in one response —
                     // the API has no paging), so a user who turned Movies off was still paying for it.
-                    if (acc.typeEnabled(XtreamAccount.TYPE_LIVE)) ensureIndexed(acc, MatchKind.LIVE)
-                    if (acc.typeEnabled(XtreamAccount.TYPE_MOVIES)) ensureIndexed(acc, MatchKind.MOVIE)
-                    if (acc.typeEnabled(XtreamAccount.TYPE_SERIES)) ensureIndexed(acc, MatchKind.SERIES)
+                    if (acc.typeEnabled(XtreamAccount.TYPE_LIVE)) warmKindWhenIdle(acc, MatchKind.LIVE)
+                    if (acc.typeEnabled(XtreamAccount.TYPE_MOVIES)) warmKindWhenIdle(acc, MatchKind.MOVIE)
+                    if (acc.typeEnabled(XtreamAccount.TYPE_SERIES)) warmKindWhenIdle(acc, MatchKind.SERIES)
                 }
             }
+        }
+    }
+
+    /**
+     * Runs a background catalog build only while no video is playing. If playback starts mid-build,
+     * the build aborts cleanly between SQLite batches (preserving already-written rows for an
+     * incremental resume) and waits until playback ends before continuing.
+     */
+    private suspend fun warmKindWhenIdle(acc: XtreamAccount, kind: MatchKind) {
+        while (true) {
+            playbackActivity?.awaitIdle()
+            val deferredByPlayback = ensureIndexedInternal(
+                acc = acc,
+                kind = kind,
+                force = false,
+                awaitRefresh = true,
+                deferOnPlayback = true,
+            )
+            if (!deferredByPlayback) return
+            playbackActivity?.awaitIdle()
+            delay(PLAYBACK_RESUME_DELAY_MS)
         }
     }
 
@@ -268,6 +290,26 @@ class XtreamTmdbResolver @Inject constructor(
      * back off for an hour. Never throws — resolve degrades to whatever index exists.
      */
     suspend fun ensureIndexed(acc: XtreamAccount, kind: MatchKind, force: Boolean = false, awaitRefresh: Boolean = false) {
+        ensureIndexedInternal(
+            acc = acc,
+            kind = kind,
+            force = force,
+            awaitRefresh = awaitRefresh,
+            deferOnPlayback = !force,
+        )
+    }
+
+    /**
+     * Returns `true` if this call deferred/paused because video playback was active (so a warm-up
+     * loop knows to wait for playback to stop and resume), `false` otherwise.
+     */
+    private suspend fun ensureIndexedInternal(
+        acc: XtreamAccount,
+        kind: MatchKind,
+        force: Boolean,
+        awaitRefresh: Boolean,
+        deferOnPlayback: Boolean,
+    ): Boolean {
         val key = "${acc.id}#${kind.slug}"
         // The index-state read is a SQLite query BEFORE the build's own try/catch, on the caller's
         // coroutine (a warm-up launch, a resolve() call, or a headless refresh worker). A
@@ -280,22 +322,31 @@ class XtreamTmdbResolver @Inject constructor(
             }) { index.builtAt(acc.id, kind) }
         ) {
             is Guarded.Ok -> g.value
-            Guarded.Failed -> return
+            Guarded.Failed -> return false
         }
-        if (!force && !IptvCatalogFreshness.stale(existing, acc.autoRefreshHours, System.currentTimeMillis())) return
+        if (!force && !IptvCatalogFreshness.stale(existing, acc.autoRefreshHours, System.currentTimeMillis())) return false
+
+        // Do not start heavy catalog indexing while video playback is active (even on a first
+        // warm-up build) — writing hundreds of megabytes to SQLite causes GC/zram/IO stalls during
+        // 4K playback on Fire TV / low-RAM sticks.
+        val tracker = if (deferOnPlayback) playbackActivity else null
+        if (tracker != null && tracker.isPlaybackActive()) {
+            Log.i(TAG, "deferring ${kind.slug} index build for ${acc.name} while playback is active")
+            return true
+        }
 
         // Durable cross-run backoff (survives an OS kill that bypasses the catch below): if a prior
         // run began this build and never recorded an outcome, defer with bounded backoff instead of
         // repeating a build that may have killed the process. Complements the SharedPrefs failure
         // backoff (lastFailedAt) already checked in the buildLock below. See StartupJournal.
-        if (StartupJournal.shouldDefer(StartupJournal.OP_INDEX_BUILD, key)) return
+        if (StartupJournal.shouldDefer(StartupJournal.OP_INDEX_BUILD, key)) return false
 
         val (deferred, isOwner) = buildLock.withLock {
             inFlightBuilds[key]?.let { return@withLock it to false }
             // backoff applies with OR without an existing index — a dead panel must not
             // trigger a full-catalog download on every resolve attempt
-            if (System.currentTimeMillis() - lastFailedAt(key) < BUILD_BACKOFF_MS) return
-            val d = CompletableDeferred<Unit>()
+            if (System.currentTimeMillis() - lastFailedAt(key) < BUILD_BACKOFF_MS) return false
+            val d = CompletableDeferred<Boolean>()
             inFlightBuilds[key] = d
             index.startBuildProgress(acc.id, hasExistingIndex = existing != null)
             markIndexingLocked(acc.id, +1)
@@ -313,16 +364,21 @@ class XtreamTmdbResolver @Inject constructor(
                         inFlightBuilds.remove(key)
                         markIndexingLocked(acc.id, -1)
                     }
-                    deferred.complete(Unit)
+                    deferred.complete(false)
                     return@launch
                 }
                 val startedMs = System.currentTimeMillis()
                 var itemCount = 0
+                var deferredByPlayback = false
+                val abortForPlayback: () -> Boolean = {
+                    tracker?.isPlaybackActive() == true
+                }
                 try {
                     // One catalog build at a time across ALL accounts. Each build peaks at the
                     // size of one catalog; letting several accounts warm up concurrently stacked
                     // those peaks in the same heap, which a TV stick's 192 MB ceiling can't take.
                     buildSlot.withPermit {
+                        if (abortForPlayback()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
                         // STREAMED: each parsed row goes straight into the SQLite session and is
                         // then garbage, so a build peaks at one 5k flush-chunk instead of the
                         // whole catalog (~40-50 MB of IndexedItem on a 175k panel — the
@@ -334,7 +390,8 @@ class XtreamTmdbResolver @Inject constructor(
                             MatchKind.SERIES -> client.seriesCategories(acc)
                             MatchKind.LIVE -> client.liveCategories(acc)
                         }.getOrThrow()
-                        val session = index.beginSync(acc.id, kind)
+                        if (abortForPlayback()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
+                        val session = index.beginSync(acc.id, kind, shouldAbort = abortForPlayback)
                         val fetched = when (kind) {
                             MatchKind.MOVIE -> client.vodIndexItemsInto(acc, session::accept).getOrThrow()
                             MatchKind.SERIES -> client.seriesIndexItemsInto(acc, session::accept).getOrThrow()
@@ -347,6 +404,7 @@ class XtreamTmdbResolver @Inject constructor(
                         check(fetched > 0 || index.builtAt(acc.id, kind) == null) {
                             "panel returned an empty ${kind.slug} list"
                         }
+                        if (abortForPlayback()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
                         // Category failures must not advance the catalogue freshness stamp.
                         index.replaceCategories(acc.id, kind, cats.map { c -> c.id to c.name })
                         val stats = session.finish()
@@ -358,6 +416,10 @@ class XtreamTmdbResolver @Inject constructor(
                     com.nuvio.tv.core.iptv.IptvCatalogChanges.changed(acc.id, kind.name)
                     StartupJournal.record(StartupJournal.OP_INDEX_BUILD, key, token, JournalOutcome.COMPLETED)
                     buildLock.withLock { clearLastFailure(key) }
+                } catch (_: com.nuvio.tv.core.player.PlaybackDeferredException) {
+                    deferredByPlayback = true
+                    Log.i(TAG, "paused ${kind.slug} index build for ${acc.name} because playback started")
+                    StartupJournal.record(StartupJournal.OP_INDEX_BUILD, key, token, JournalOutcome.CANCELLED)
                 } catch (c: CancellationException) {
                     // Preserve cancellation — do NOT swallow it or treat it as a failure/backoff.
                     // Record it as a non-failure so it is not mistaken for an abnormal death next run,
@@ -383,16 +445,16 @@ class XtreamTmdbResolver @Inject constructor(
                         inFlightBuilds.remove(key)
                         markIndexingLocked(acc.id, -1)
                     }
-                    deferred.complete(Unit)
+                    deferred.complete(deferredByPlayback)
                 }
             }
         }
         // A stale-but-present index serves immediately — yesterday's catalog still
         // resolves, and the sync lands in the background. Only a MISSING index (or a
         // forced refresh, which wants the fresh result) is worth blocking the caller for.
-        if (existing != null && !force && !awaitRefresh) return
+        if (existing != null && !force && !awaitRefresh) return false
         // await is cancellable (the caller's request may die); the build itself is not
-        deferred.await()
+        return deferred.await()
     }
 
     /** Callers hold [buildLock]. Tracks per-account in-flight build counts for [indexing]. */
@@ -438,6 +500,7 @@ class XtreamTmdbResolver @Inject constructor(
             private const val BUILD_BACKOFF_MS = 60 * 60 * 1000L
         private const val BUILD_BACKOFF_PREFS = "xtream_index_build_backoff"
         private const val STARTUP_WARM_DELAY_MS = 10_000L
+        private const val PLAYBACK_RESUME_DELAY_MS = 3_000L
         private const val NEGATIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MAX_VERIFY_CALLS = 3
 

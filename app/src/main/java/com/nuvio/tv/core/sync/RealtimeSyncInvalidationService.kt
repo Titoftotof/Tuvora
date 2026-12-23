@@ -55,6 +55,7 @@ class RealtimeSyncInvalidationService @Inject constructor(
     private val startupSyncService: StartupSyncService,
     private val surfaceCatchUp: dagger.Lazy<SurfaceCatchUp>,
     private val deviceSources: dagger.Lazy<com.nuvio.tv.core.sources.DeviceSources>,
+    private val playbackActivity: com.nuvio.tv.core.player.PlaybackActivityTracker? = null,
 ) {
     // Invalidation pulls are a convenience; nothing here is worth taking the process down for.
     private val crashGuard = CoroutineExceptionHandler { _, error ->
@@ -157,7 +158,10 @@ class RealtimeSyncInvalidationService @Inject constructor(
                     val subscribedAt = SystemClock.elapsedRealtime()
                     // B03: events emitted while this TV was not subscribed are gone (Realtime has no
                     // replay) — catch up from the version vector on every (re)subscribe.
+                    // Wait until playback is idle before running catch-up pulls so reconnect churn
+                    // cannot compete with 4K playback for CPU/network/DB.
                     catchUpJob = launch {
+                        playbackActivity?.awaitIdle()
                         repeat(3) { catchUpAttempt ->
                             try {
                                 surfaceCatchUp.get().run(profileId, "subscribed")
@@ -208,9 +212,12 @@ class RealtimeSyncInvalidationService @Inject constructor(
                 }
 
                 if (isActive) {
+                    // Never reconnect in a failing loop while video playback is active.
+                    playbackActivity?.awaitIdle()
                     val retryDelay = RealtimeRetryPolicy.delayMs(attempt, Random.nextDouble())
                     Log.w(TAG, "Retrying sync invalidations subscription in ${retryDelay}ms profile=$profileId nextAttempt=${attempt + 1}")
                     delay(retryDelay)
+                    playbackActivity?.awaitIdle()
                     attempt += 1
                 }
             }

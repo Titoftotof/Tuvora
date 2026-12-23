@@ -67,6 +67,7 @@ class XmltvClient @Inject constructor(
      * graphs, where no pick exists.
      */
     private val overlay: com.nuvio.tv.core.iptv.overlay.IptvOverlayRepository? = null,
+    private val playbackActivity: com.nuvio.tv.core.player.PlaybackActivityTracker? = null,
 ) {
 
     /**
@@ -95,7 +96,30 @@ class XmltvClient @Inject constructor(
 
     /** Fire-and-forget [refreshIfStale] on the ingest's own scope. Safe to call on every visit. */
     fun warm(acc: XtreamAccount) {
-        scope.launch { runCatching { refreshIfStale(acc) } }
+        scope.launch {
+            runCatching {
+                playbackActivity?.awaitIdle()
+                refreshIfStale(acc)
+            }
+        }
+    }
+
+    private val deferredWhilePlaying = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun scheduleDeferredRefresh(acc: XtreamAccount) {
+        val tracker = playbackActivity ?: return
+        if (!deferredWhilePlaying.add(acc.id)) return
+        scope.launch {
+            try {
+                tracker.awaitIdle()
+                kotlinx.coroutines.delay(PLAYBACK_RESUME_DELAY_MS)
+            } finally {
+                deferredWhilePlaying.remove(acc.id)
+            }
+            if (!tracker.isPlaybackActive()) {
+                runCatching { refreshIfStale(acc, force = false) }
+            }
+        }
     }
 
     /**
@@ -129,6 +153,11 @@ class XmltvClient @Inject constructor(
         if (!force) {
             val builtAt = db.epgBuiltAt(partition)
             if (builtAt != null && System.currentTimeMillis() - builtAt < REFRESH_INTERVAL_MS) return@withContext
+            if (playbackActivity?.isPlaybackActive() == true) {
+                Log.i(TAG, "EPG refresh deferred while playback is active for ${acc.name}")
+                scheduleDeferredRefresh(acc)
+                return@withContext
+            }
         }
 
         val claimed = lock.withLock {
@@ -156,11 +185,14 @@ class XmltvClient @Inject constructor(
                 return@withContext
             }
             lock.withLock { lineupNotReadyMs.remove(id) }
-            fetchAndStore(acc, sources, lineup, picked)
+            fetchAndStore(acc, sources, lineup, picked, deferOnPlayback = !force)
             lock.withLock { lastFailedMs.remove(id) }
             // The swap committed (fetchAndStore throws before it when every source failed): tell any
             // open guide its "nothing stored" verdicts are stale.
             _guideCommitted.tryEmit(id)
+        } catch (_: com.nuvio.tv.core.player.PlaybackDeferredException) {
+            Log.i(TAG, "EPG refresh paused for active playback (${acc.name}); will resume when idle")
+            scheduleDeferredRefresh(acc)
         } catch (t: Throwable) {
             Log.w(TAG, "EPG fetch failed for ${acc.name}", t)
             lock.withLock { lastFailedMs[id] = System.currentTimeMillis() }
@@ -226,6 +258,7 @@ class XmltvClient @Inject constructor(
         sources: List<EpgSource>,
         lineup: List<GuideChannelMatcher.LineupChannel>,
         picked: Set<String>,
+        deferOnPlayback: Boolean,
     ) {
         val startedAt = System.currentTimeMillis()
         val rules = acc.channelNameRules()
@@ -242,7 +275,7 @@ class XmltvClient @Inject constructor(
                 if (index > 0 && remaining.none { GuideChannelMatcher.isEligible(it.name) }) break
                 attempted++
                 val result = try {
-                    fetchSource(acc, index, source, remaining, picked, rules, guideRows) { p ->
+                    fetchSource(acc, index, source, remaining, picked, rules, guideRows, deferOnPlayback) { p ->
                         writer.add(p); count++
                     }
                 } catch (c: kotlinx.coroutines.CancellationException) {
@@ -289,8 +322,15 @@ class XmltvClient @Inject constructor(
         picked: Set<String>,
         rules: ChannelNameCleaner.Rules,
         guideRows: MutableList<EpgGuideChannelRow>,
+        deferOnPlayback: Boolean,
         emit: (EpgProgramme) -> Unit,
     ): GuideChannelMatcher.Result {
+        val checkPlaybackAbort: () -> Unit = {
+            if (deferOnPlayback && playbackActivity?.isPlaybackActive() == true) {
+                throw com.nuvio.tv.core.player.PlaybackDeferredException()
+            }
+        }
+        checkPlaybackAbort()
         // Spool once and replay locally. Matching after the complete census handles interleaved
         // feeds and programmes before their channel without repeated downloads or an O(n²) index.
         val file = java.io.File.createTempFile("xmltv-replay-", ".xml")
@@ -299,11 +339,16 @@ class XmltvClient @Inject constructor(
             val download: (java.io.Reader) -> Unit = { reader ->
                 file.bufferedWriter().use { writer ->
                     var chars = 0L
+                    var nextCheckAt = PLAYBACK_CHECK_CHAR_STRIDE
                     val tee = object : java.io.FilterReader(reader) {
                         override fun read(): Int {
                             val value = super.read()
                             if (value >= 0) {
                                 chars++
+                                if (chars >= nextCheckAt) {
+                                    nextCheckAt = chars + PLAYBACK_CHECK_CHAR_STRIDE
+                                    checkPlaybackAbort()
+                                }
                                 check(chars <= MAX_REPLAY_CHARS) { "XMLTV replay size limit exceeded" }
                                 writer.write(value)
                             }
@@ -313,6 +358,10 @@ class XmltvClient @Inject constructor(
                             val n = super.read(buffer, offset, length)
                             if (n > 0) {
                                 chars += n
+                                if (chars >= nextCheckAt) {
+                                    nextCheckAt = chars + PLAYBACK_CHECK_CHAR_STRIDE
+                                    checkPlaybackAbort()
+                                }
                                 check(chars <= MAX_REPLAY_CHARS) { "XMLTV replay size limit exceeded" }
                                 writer.write(buffer, offset, n)
                             }
@@ -337,16 +386,20 @@ class XmltvClient @Inject constructor(
             } else {
                 fetchInto(acc, source.url, {}, download)
             }
+            checkPlaybackAbort()
             val result = GuideChannelMatcher.match(lineup, guide, rules)
+            checkPlaybackAbort()
             val keep = result.assignments.mapTo(HashSet()) { it.guideId }
             guide.forEach { g -> normalizeChannelId(g.id).let { if (it in picked) keep.add(it) } }
             val nowMs = System.currentTimeMillis()
+            var seenProgrammes = 0
             file.bufferedReader().use { reader ->
                 val parser = android.util.Xml.newPullParser().apply {
                     setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                     setInput(reader)
                 }
                 XmltvParser.parseGuide(parser, onChannel = { _, _ -> }, onChannelsDone = { keep }, onProgramme = { p ->
+                    if ((seenProgrammes++ and 0xFF) == 0) checkPlaybackAbort()
                     if (XmltvIngestWindow.keeps(p.startMs, p.endMs, nowMs)) {
                         emit(p.copy(channelId = EpgSourcePlan.storedKey(index, p.channelId)))
                     }
@@ -493,5 +546,7 @@ class XmltvClient @Inject constructor(
         /** Guide `<channel>` entries harvested per source; a bigger guide is parsed, just not all offered. */
         private const val MAX_GUIDE_CHANNELS = 100_000
         private const val MAX_REPLAY_CHARS = 256L * 1024 * 1024
+        private const val PLAYBACK_CHECK_CHAR_STRIDE = 65_536L
+        private const val PLAYBACK_RESUME_DELAY_MS = 3_000L
     }
 }

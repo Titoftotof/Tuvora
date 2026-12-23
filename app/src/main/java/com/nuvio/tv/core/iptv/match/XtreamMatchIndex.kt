@@ -667,7 +667,11 @@ class XtreamMatchIndex internal constructor(
      * can't know the diff size up front, so a renumbered catalog takes the (correct, chunked)
      * incremental path. On an empty index this IS a streamed rebuild.
      */
-    suspend fun beginSync(provider: String, kind: MatchKind): SyncSession = withContext(Dispatchers.IO) {
+    suspend fun beginSync(
+        provider: String,
+        kind: MatchKind,
+        shouldAbort: () -> Boolean = { false },
+    ): SyncSession = withContext(Dispatchers.IO) {
         var sids = IntArray(4_096)
         var fps = IntArray(4_096)
         var count = 0
@@ -709,7 +713,7 @@ class XtreamMatchIndex internal constructor(
                 db.endTransaction()
             }
         }
-        SyncSession(provider, kind, sids.copyOf(count), fps.copyOf(count))
+        SyncSession(provider, kind, sids.copyOf(count), fps.copyOf(count), shouldAbort)
     }
 
     /**
@@ -722,6 +726,7 @@ class XtreamMatchIndex internal constructor(
         private val kind: MatchKind,
         private val existingSids: IntArray,
         private val existingFps: IntArray,
+        private val shouldAbort: () -> Boolean = { false },
     ) {
         private val seen = BooleanArray(existingSids.size)
         private val pending = ArrayList<IndexedItem>(FLUSH_CHUNK)
@@ -732,6 +737,9 @@ class XtreamMatchIndex internal constructor(
 
         /** Accepts one parsed row. Duplicate sids: first occurrence decides, like [diffCatalog]. */
         fun accept(raw: IndexedItem) {
+            if ((fetched and 0xFF) == 0 && shouldAbort()) {
+                throw com.nuvio.tv.core.player.PlaybackDeferredException()
+            }
             fetched++
             // Stamp arrival order — the panel's list order IS the browse order (never sorted).
             val item = raw.copy(pos = fetched - 1)
@@ -767,7 +775,7 @@ class XtreamMatchIndex internal constructor(
                     db.endTransaction()
                 }
             }
-            insertItems(provider, kind, pending)
+            insertItems(provider, kind, pending, shouldAbort)
             pending.clear()
             pendingChanged.clear()
         }
@@ -778,8 +786,10 @@ class XtreamMatchIndex internal constructor(
          * built_at stays stale so the next window retries (mirrors [sync]).
          */
         fun finish(): SyncStats {
+            if (shouldAbort()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
             if (fetched == 0 && existingSids.isNotEmpty()) return SyncStats(0, 0, 0, existingSids.size)
             flush()
+            if (shouldAbort()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
             val gone = ArrayList<Int>()
             for (i in existingSids.indices) if (!seen[i]) gone += existingSids[i]
             if (gone.isNotEmpty()) {
@@ -821,9 +831,15 @@ class XtreamMatchIndex internal constructor(
      * callback's signature — a bigger change than a field fix should carry. The CPU/GC half of the
      * problem is `TitleNormalizer.keysOf`'s allocation rate and belongs with that work.
      */
-    private fun insertItems(provider: String, kind: MatchKind, items: List<IndexedItem>) {
+    private fun insertItems(
+        provider: String,
+        kind: MatchKind,
+        items: List<IndexedItem>,
+        shouldAbort: () -> Boolean = { false },
+    ) {
         val batch = MemoryTierPolicy.indexBatchSize(AppMemory.effectiveTier())
         for (chunk in items.chunked(batch)) {
+            if (shouldAbort()) throw com.nuvio.tv.core.player.PlaybackDeferredException()
             // Normalised BEFORE the transaction opens. TitleNormalizer.keysOf is the CPU-heavy half
             // of indexing, and running it inside the transaction meant the hub's category reads sat
             // behind the writer lock for the whole normalisation — the measured Onn 4K symptom this

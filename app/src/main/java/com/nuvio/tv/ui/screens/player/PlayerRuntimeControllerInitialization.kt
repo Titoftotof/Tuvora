@@ -568,32 +568,53 @@ internal fun PlayerRuntimeController.initializePlayer(
                     64,
                     playerSettings.nuvioPerformanceModeEnabled
                 ).also { builtAllocator = it }
+                val maxHeapBytes = Runtime.getRuntime().maxMemory()
+                val enginePlan = VodStockLoadControlPolicy.bufferEnginePlan(
+                    budgetBytes = budgetBytes,
+                    buffersAreNative = playerSettings.nuvioPerformanceModeEnabled ||
+                        androidx.media3.common.NuvioEngineConfig.get().isNativeAllocationEnabled(),
+                    heapTargetBytes = playerMemoryBudget.exoTargetBufferBytes(maxHeapBytes),
+                )
                 BitrateAwareLoadControl(
                     minBufferMs = bufferSettings.minBufferMs,
                     maxBufferMs = bufferSettings.maxBufferMs,
                     bufferForPlaybackMs = bufferSettings.bufferForPlaybackMs,
                     bufferForPlaybackAfterRebufferMs = bufferSettings.bufferForPlaybackAfterRebufferMs,
-                    // Allow buffering past the byte budget until the minimum time threshold is
-                    // met. Without this, high-bitrate remux files (e.g. 100+ Mbps UHD MKV with
-                    // multiple audio tracks) exhaust the 500MB byte cap in <5s of content before
-                    // minBufferMs is satisfied, leaving ExoPlayer stuck in STATE_BUFFERING.
-                    prioritizeTimeOverSizeThresholds = true,
+                    // Native bytes: buffer past the budget until minBufferMs (high-bitrate remuxes
+                    // would otherwise hit the byte cap in seconds). Heap bytes: the budget is a real
+                    // ceiling (media3 shouldStartPlayback starts at the target when time is not
+                    // prioritised, so this cannot stall). See VodStockLoadControlPolicy.bufferEnginePlan.
+                    prioritizeTimeOverSizeThresholds = enginePlan.prioritizeTimeOverSizeThresholds,
                     backBufferDurationMs = backBufferMsAtBuild,
                     retainBackBufferFromKeyframe = true,
-                    budgetBytes = budgetBytes,
+                    budgetBytes = enginePlan.budgetBytes,
                     allocator = allocator
                 ).also { currentBitrateAwareLoadControl = it }
             } else {
                 // Stock LoadControl: DefaultLoadControl configured with 1.5s back buffer so 1s rewind doesn't clear buffer.
                 effectiveBackBufferDurationMs = 1_500
                 currentBitrateAwareLoadControl = null
+                // B319: no byte target here meant media3's 137.5 MB default on the Java heap.
+                val plan = VodStockLoadControlPolicy.plan(
+                    lowMemoryTier = playerMemoryBudget.isLowMemoryTier(),
+                    targetBufferBytes = playerMemoryBudget.exoTargetBufferBytes(Runtime.getRuntime().maxMemory()),
+                )
                 Log.i(
                     PlayerRuntimeController.TAG,
                     "BUFFER_GATE: engine=exo-stock master=off; DefaultLoadControl " +
-                            "(1.5s back buffer, no VOD cache) host=${url.safeHost()}"
+                            "(targetMb=${plan.targetBufferBytes / (1024 * 1024)}, maxMs=${plan.maxBufferMs}, " +
+                            "1.5s back buffer, no VOD cache) host=${url.safeHost()}"
                 )
                 DefaultLoadControl.Builder()
-                    .setBackBuffer(1_500, /* retainBackBufferFromKeyframe = */ true)
+                    .setTargetBufferBytes(plan.targetBufferBytes)
+                    .setPrioritizeTimeOverSizeThresholds(plan.prioritizeTimeOverSizeThresholds)
+                    .setBufferDurationsMs(
+                        plan.minBufferMs,
+                        plan.maxBufferMs,
+                        plan.bufferForPlaybackMs,
+                        plan.bufferForPlaybackAfterRebufferMs
+                    )
+                    .setBackBuffer(plan.backBufferMs, plan.retainBackBufferFromKeyframe)
                     .build()
             }
             _loadControl = loadControl

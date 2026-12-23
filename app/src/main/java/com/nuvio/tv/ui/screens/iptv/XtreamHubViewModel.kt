@@ -274,6 +274,10 @@ class XtreamHubViewModel @Inject constructor(
     }
     private val hasMoreCache = mutableMapOf<String, Boolean>()
     private val totalCountCache = mutableMapOf<String, Int>()
+    private var prewarmJob: Job? = null
+    // Declared above init because IptvCatalogChanges.state is a StateFlow collected on
+    // Dispatchers.Main.immediate and invokes onCatalogLanded() synchronously during construction.
+    private val deferredPosters = mutableMapOf<Pair<String, XtreamSection>, Pair<String, List<Int>>>()
 
     // A single category can be tens of MB of JSON on a real panel, so the row lookahead must never
     // turn into a fan-out: at most MAX_CONCURRENT_CATEGORY_LOADS responses are ever being fetched
@@ -1000,9 +1004,6 @@ class XtreamHubViewModel @Inject constructor(
         pendingHeals.clear()
         ids.forEach { requestCategory(it, prefetch = false, explicit = true) }
     }
-
-    private var prewarmJob: Job? = null
-    private val deferredPosters = mutableMapOf<Pair<String, XtreamSection>, Pair<String, List<Int>>>()
 
     private fun scheduleVodPrewarm(acc: XtreamAccount) {
         if (fixedSection != null || !acc.isXtream()) return

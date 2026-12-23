@@ -431,7 +431,11 @@ fun PlayerScreen(
     com.nuvio.tv.ui.screens.ambient.AmbientPlaybackEffect(active = true)
     DisposableEffect(Unit) {
         com.nuvio.tv.updater.ImmersivePlaybackGate.setImmersive(true)
-        onDispose { com.nuvio.tv.updater.ImmersivePlaybackGate.setImmersive(false) }
+        com.nuvio.tv.core.image.PlaybackImageCache.setPlaybackActive(true)
+        onDispose {
+            com.nuvio.tv.core.image.PlaybackImageCache.setPlaybackActive(false)
+            com.nuvio.tv.updater.ImmersivePlaybackGate.setImmersive(false)
+        }
     }
 
     DisposableEffect(Unit) {

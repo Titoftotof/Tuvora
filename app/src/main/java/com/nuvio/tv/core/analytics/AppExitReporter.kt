@@ -41,11 +41,38 @@ object AppExitReporter {
     private const val TRACE_SCAN_CHARS = 120_000
     private const val PROCESS_SAMPLE_INTERVAL_SECONDS = 30L
     private val lock = Any()
+    private val prefsWriter = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AppExitPrefsWriter").apply { isDaemon = true }
+    }
     private val diagnosticsSampler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "AppDiagnosticsSampler").apply { isDaemon = true }
     }
     private val processSamplerStarted = AtomicBoolean(false)
     private var previousProcessSample: ProcessInventorySample? = null
+
+    /**
+     * Read-modify-write of the current run's record, ON the writer thread. Callers are on Main
+     * (screen changes, playback start/stop): `getSharedPreferences(..).getLong` there waits for
+     * the whole file to load (TUVORA-ANDROID-TV-1H). Queued behind [beginRun], so the run start
+     * read here is this run's.
+     */
+    private fun updateCurrentRun(
+        context: Context,
+        block: (prefs: android.content.SharedPreferences, runStart: Long) -> android.content.SharedPreferences.Editor?,
+    ) {
+        val appContext = context.applicationContext
+        runCatching {
+            prefsWriter.execute {
+                runCatching {
+                    synchronized(lock) {
+                        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        val runStart = prefs.getLong(KEY_CURRENT_RUN_START, 0L)
+                        if (runStart > 0L) block(prefs, runStart)?.commit()
+                    }
+                }
+            }
+        }
+    }
 
     /** Abnormal exit reasons worth reporting; everything else is normal lifecycle noise. */
     private val REPORTED_REASONS = mapOf(
@@ -63,11 +90,16 @@ object AppExitReporter {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
 
-        // Snapshot the new run immediately, before it can fail. The binder query and trace reads
-        // remain off the main thread and can never delay startup.
-        runCatching { beginRun(appContext) }
-        recordMemorySnapshot(appContext, "startup")
-        startProcessSampling(appContext)
+        // Snapshot the new run first, on the writer thread (TUVORA-ANDROID-TV-1H: reading the run
+        // list on Main waited for this prefs file to load and timed out a headless start). Every
+        // later run-context write is queued behind it on the same thread.
+        runCatching {
+            prefsWriter.execute {
+                runCatching { beginRun(appContext) }
+                recordMemorySnapshot(appContext, "startup")
+                startProcessSampling(appContext)
+            }
+        }
         Thread({ runCatching { doReport(appContext) } }, "AppExitReporter").start()
     }
 
@@ -77,15 +109,12 @@ object AppExitReporter {
      */
     fun recordRoute(context: Context, route: String?) {
         val safeRoute = safeRouteName(route) ?: return
-        synchronized(lock) {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val runStart = prefs.getLong(KEY_CURRENT_RUN_START, 0L)
-            if (runStart <= 0L) return
+        val now = System.currentTimeMillis()
+        updateCurrentRun(context) { prefs, runStart ->
             prefs.edit()
                 .putString(runKey(runStart, "route"), safeRoute)
                 .putString(runKey(runStart, "action"), "navigation")
-                .putLong(runKey(runStart, "context_at"), System.currentTimeMillis())
-                .apply()
+                .putLong(runKey(runStart, "context_at"), now)
         }
         recordMemorySnapshot(context, "route_$safeRoute")
     }
@@ -96,11 +125,8 @@ object AppExitReporter {
      * which no same-session event can answer for a next-launch report.
      */
     fun recordPlaybackStarted(context: Context, kind: String, engine: String, surface: String) {
-        synchronized(lock) {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val runStart = prefs.getLong(KEY_CURRENT_RUN_START, 0L)
-            if (runStart <= 0L) return
-            val now = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        updateCurrentRun(context) { prefs, runStart ->
             prefs.edit()
                 .putBoolean(runKey(runStart, "playing"), true)
                 .putString(runKey(runStart, "pb_kind"), safeRouteName(kind))
@@ -109,20 +135,16 @@ object AppExitReporter {
                 .putLong(runKey(runStart, "pb_at"), now)
                 .putString(runKey(runStart, "action"), "playback")
                 .putLong(runKey(runStart, "context_at"), now)
-                .apply()
         }
         recordMemorySnapshot(context, "playback_started")
     }
 
     fun recordPlaybackStopped(context: Context) {
-        synchronized(lock) {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val runStart = prefs.getLong(KEY_CURRENT_RUN_START, 0L)
-            if (runStart <= 0L) return
+        val now = System.currentTimeMillis()
+        updateCurrentRun(context) { prefs, runStart ->
             prefs.edit()
                 .putBoolean(runKey(runStart, "playing"), false)
-                .putLong(runKey(runStart, "context_at"), System.currentTimeMillis())
-                .apply()
+                .putLong(runKey(runStart, "context_at"), now)
         }
         recordMemorySnapshot(context, "playback_stopped")
     }
@@ -145,7 +167,8 @@ object AppExitReporter {
             removedStarts.forEach { removed ->
                 RUN_FIELDS.forEach { field -> edit.remove(runKey(removed, field)) }
             }
-            edit.apply()
+            // Runs on the writer thread (reportPendingExits): commit in place, before any queued run write.
+            edit.commit()
         }
     }
 
