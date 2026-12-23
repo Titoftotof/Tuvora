@@ -120,16 +120,45 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         }
         setSurfaceLayerVisible(true)
         // A queued teardown from the previous session (releasePlayer) must finish before
-        // re-creating the core on the same MPV instance. Only blocks when re-init races
-        // an in-flight destroy — the old code blocked main on every destroy instead.
+        // re-creating the core on the same MPV instance. Bound the wait so a wedged native
+        // destroy never ANRs the main thread; callers catch the IllegalStateException and can
+        // fail over to ExoPlayer or show a clean error.
         pendingDestroy?.let { destroyJob ->
+            val waitStartedAtMs = SystemClock.elapsedRealtime()
             if (!destroyJob.isDone) {
                 recordMpvStage("waiting_for_destroy", waitingInstances = 1)
             }
-            runCatching { destroyJob.get() }
-            pendingDestroy = null
+            when (val result = MpvDestroyWait.await(destroyJob, MPV_DESTROY_WAIT_TIMEOUT_MS)) {
+                MpvDestroyWaitResult.Completed -> {
+                    pendingDestroy = null
+                }
+                MpvDestroyWaitResult.TimedOut -> {
+                    // Keep pendingDestroy so a later retry observes completion if teardown unblocks.
+                    val waitedMs = SystemClock.elapsedRealtime() - waitStartedAtMs
+                    recordMpvStage("destroy_wait_timeout", destroyWaitMs = waitedMs, waitingInstances = 1)
+                    setSurfaceLayerVisible(false)
+                    throw IllegalStateException(
+                        "Previous native MPV core did not finish destruction within ${MPV_DESTROY_WAIT_TIMEOUT_MS}ms"
+                    )
+                }
+                is MpvDestroyWaitResult.Failed -> {
+                    pendingDestroy = null
+                    setSurfaceLayerVisible(false)
+                    throw IllegalStateException(
+                        "Previous native MPV core failed during destruction",
+                        result.cause
+                    )
+                }
+                MpvDestroyWaitResult.Interrupted -> {
+                    setSurfaceLayerVisible(false)
+                    throw IllegalStateException("Interrupted while waiting for previous native MPV core destruction")
+                }
+            }
         }
-        check(!nativeCoreAlive) { "Previous native MPV core did not finish destruction" }
+        if (nativeCoreAlive) {
+            setSurfaceLayerVisible(false)
+            throw IllegalStateException("Previous native MPV core did not finish destruction")
+        }
         // copyAssets re-writes fonts + cacert from assets and is slow on first run; skip it
         // once the marker file exists so repeat inits (e.g. the Live TV preview) don't block.
         if (!java.io.File(context.filesDir, "cacert.pem").exists()) {
@@ -897,8 +926,12 @@ ctl {
                         destroyCompletion.complete(Unit)
                     } else {
                         // Do not unblock reinitialization if the previous native core may still
-                        // own descriptors or Surface buffers.
+                        // own descriptors or Surface buffers, but wake up any waiter immediately
+                        // with an explicit failure instead of leaving the future stuck forever.
                         recordMpvStage("destroy_failed", waitMs, instanceId)
+                        destroyCompletion.completeExceptionally(
+                            IllegalStateException("Previous native MPV core failed to destroy")
+                        )
                     }
                 }
             }
@@ -1144,6 +1177,7 @@ ctl {
 
     companion object {
         private const val TAG = "NuvioMpvSurfaceView"
+        private const val MPV_DESTROY_WAIT_TIMEOUT_MS = MpvDestroyWait.DEFAULT_TIMEOUT_MS
         private const val MPV_DESTROY_WATCHDOG_MS = 20_000L
         private val NEXT_MPV_INSTANCE_ID = AtomicLong(1L)
         private val ACTIVE_MPV_INSTANCES = AtomicInteger(0)
