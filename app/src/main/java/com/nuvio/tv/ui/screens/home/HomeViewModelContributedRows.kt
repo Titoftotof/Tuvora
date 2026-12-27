@@ -5,6 +5,7 @@ import com.nuvio.tv.core.contracts.ContributedRows
 import com.nuvio.tv.core.contracts.HomeSectionContributorRegistry
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.MetaPreview
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
@@ -27,8 +28,11 @@ internal fun HomeViewModel.contributedRowKeys(): List<String> =
 /** A contributor's configuration changed (a server added / edited / signed in): ask again. */
 internal fun HomeViewModel.observeContributedRowsPipeline() {
     viewModelScope.launch {
+        var isInitialEmission = true
         HomeSectionContributorRegistry.changes().collectLatest {
-            refreshContributedRowsPipeline(force = true)
+            val force = !isInitialEmission
+            isInitialEmission = false
+            refreshContributedRowsPipeline(force = force)
         }
     }
 }
@@ -44,14 +48,17 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
     }
     val catalogRows = rows.map { it.toCatalogRow() }
     val newKeys = catalogRows.map { it.legacyKeyForHome() }.toSet()
+    val enrichedById = _enrichedPreviews.value
     var changed = false
     synchronized(catalogStateLock) {
         val stale = catalogsMap.keys.filter { ContributedRows.isContributedHomeKey(it) && it !in newKeys }
         stale.forEach { key -> removeCatalogRowLocked(key); truncatedRowCache.remove(key); changed = true }
         catalogRows.forEach { row ->
             val key = row.legacyKeyForHome()
-            if (catalogsMap[key] != row) {
-                replaceCatalogRow(key, row)
+            val existing = catalogsMap[key]
+            val mergedRow = mergeContributedRowPreservingEnrichment(existing, row, enrichedById)
+            if (existing != mergedRow) {
+                replaceCatalogRow(key, mergedRow)
                 truncatedRowCache.remove(key)
                 changed = true
             }
@@ -63,6 +70,48 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
     val afterOrder = synchronized(catalogStateLock) { catalogOrder.toList() }
     if (beforeOrder != afterOrder) changed = true
     if (changed) scheduleUpdateCatalogRows()
+}
+
+internal fun mergeContributedRowPreservingEnrichment(
+    existing: CatalogRow?,
+    incoming: CatalogRow,
+    enrichedById: Map<String, MetaPreview> = emptyMap()
+): CatalogRow {
+    if (existing == null && enrichedById.isEmpty()) return incoming
+    val existingById = existing?.items?.associateBy { it.id }.orEmpty()
+    if (existingById.isEmpty() && enrichedById.isEmpty()) return incoming
+    var anyMerged = false
+    val mergedItems = incoming.items.map { newItem ->
+        val prev = existingById[newItem.id] ?: enrichedById[newItem.id]
+        if (prev == null) {
+            newItem
+        } else {
+            val merged = newItem.copy(
+                name = newItem.name.ifBlank { prev.name },
+                poster = newItem.poster ?: prev.poster,
+                background = newItem.background ?: prev.background,
+                logo = newItem.logo ?: prev.logo,
+                description = prev.description?.takeIf { it.isNotBlank() } ?: newItem.description,
+                releaseInfo = newItem.releaseInfo ?: prev.releaseInfo,
+                imdbRating = prev.mdbListRatings?.imdb?.toFloat() ?: prev.imdbRating ?: newItem.imdbRating,
+                genres = if (newItem.genres.isNotEmpty()) newItem.genres else prev.genres,
+                runtime = newItem.runtime ?: prev.runtime,
+                status = newItem.status ?: prev.status,
+                ageRating = newItem.ageRating ?: prev.ageRating,
+                language = newItem.language ?: prev.language,
+                country = newItem.country ?: prev.country,
+                imdbId = newItem.imdbId ?: prev.imdbId,
+                tmdbId = newItem.tmdbId ?: prev.tmdbId,
+                seasonCount = newItem.seasonCount ?: prev.seasonCount,
+                trailerYtIds = if (newItem.trailerYtIds.isNotEmpty()) newItem.trailerYtIds else prev.trailerYtIds,
+                mdbListRatings = newItem.mdbListRatings ?: prev.mdbListRatings,
+                mdbListRatingOrder = if (newItem.mdbListRatingOrder.isNotEmpty()) newItem.mdbListRatingOrder else prev.mdbListRatingOrder,
+            )
+            if (merged != newItem) anyMerged = true
+            merged
+        }
+    }
+    return if (anyMerged) incoming.copy(items = mergedItems) else incoming
 }
 
 private fun CatalogRow.legacyKeyForHome(): String = com.nuvio.tv.domain.model.catalogRowLegacyKey(addonId, apiType, catalogId)

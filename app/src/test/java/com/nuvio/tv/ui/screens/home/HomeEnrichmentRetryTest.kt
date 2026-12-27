@@ -334,6 +334,12 @@ class HomeEnrichmentRetryTest {
             }
         }
         coVerify(exactly = 1) { repository.getMetaFromAllAddons(any(), eq(seriesId), eq(sourceUrl)) }
+
+        // Focusing another item then returning to the already-enriched IPTV item must reuse cache.
+        val other = item("tt_other")
+        viewModel.onItemFocusPipeline(other)
+        focusAndSettle(viewModel, preview)
+        coVerify(exactly = 1) { repository.getMetaFromAllAddons(any(), eq(seriesId), eq(sourceUrl)) }
     }
 
     private suspend fun focusAndSettle(viewModel: HomeViewModel, item: MetaPreview) {

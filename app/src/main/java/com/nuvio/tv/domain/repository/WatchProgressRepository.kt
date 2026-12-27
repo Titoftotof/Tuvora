@@ -130,6 +130,12 @@ interface WatchProgressRepository {
     
     suspend fun removeProgress(contentId: String, season: Int? = null, episode: Int? = null)
 
+    suspend fun removeProgressBatch(contentIds: List<String>) {
+        for (contentId in contentIds.distinct()) {
+            removeProgress(contentId = contentId, season = null, episode = null)
+        }
+    }
+
     suspend fun removeFromHistory(contentId: String, videoId: String? = null, season: Int? = null, episode: Int? = null)
 
     /**

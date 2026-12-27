@@ -439,6 +439,34 @@ class WatchProgressPreferencesStorageTest {
         assertEquals("the newer save's lastWatched survives the stale patch", 9L, stored.lastWatched)
     }
 
+    @Test
+    fun `removeProgressForContentIds removes multiple items and series episodes in one transaction`() = runTest {
+        val harness = harness(
+            mapOf(
+                "movie1" to progress("movie1", lastWatched = 10L),
+                "movie2" to progress("movie2", lastWatched = 20L),
+                "show1_s1e1" to progress("show1", lastWatched = 30L).copy(
+                    contentType = "series",
+                    season = 1,
+                    episode = 1
+                ),
+                "show2_s1e2" to progress("show2", lastWatched = 40L).copy(
+                    contentType = "series",
+                    season = 1,
+                    episode = 2
+                )
+            )
+        )
+        harness.preferences.getAllRawEntries()
+        harness.resetUpdateCounts()
+
+        harness.preferences.removeProgressForContentIds(listOf("movie1", "movie2"))
+
+        val remaining = harness.preferences.getAllRawEntries()
+        assertEquals(setOf("show1_s1e1", "show2_s1e2"), remaining.keys)
+        assertEquals(1, harness.recent.updateCount)
+    }
+
     private fun harness(entries: Map<String, WatchProgress>): Harness {
         val metadata = TestPreferencesDataStore(preferences(entries = entries))
         val recent = TestPreferencesDataStore()

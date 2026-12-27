@@ -1023,6 +1023,18 @@ class XtreamHubViewModel @Inject constructor(
                     }
                 }
             }
+            val iptvHome = com.nuvio.tv.core.contracts.HomeSectionContributorRegistry.all
+                .filterIsInstance<com.nuvio.tv.core.iptv.home.IptvHomeSectionContributor>()
+                .firstOrNull()
+            if (iptvHome != null) {
+                try {
+                    iptvHome.prewarmLocalSections()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort Home prewarm; Home loads normally if skipped.
+                }
+            }
         }
     }
 

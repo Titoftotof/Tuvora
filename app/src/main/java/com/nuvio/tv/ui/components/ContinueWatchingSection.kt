@@ -68,7 +68,10 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Text
+import com.nuvio.tv.ui.screens.home.ContinueWatchingClearScope
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
+import com.nuvio.tv.ui.screens.home.isMovieContinueWatchingItem
+import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
@@ -128,6 +131,9 @@ fun ContinueWatchingSection(
     onItemClick: (ContinueWatchingItem) -> Unit,
     onDetailsClick: (ContinueWatchingItem) -> Unit = onItemClick,
     onRemoveItem: (ContinueWatchingItem) -> Unit,
+    onClearAll: ((ContinueWatchingClearScope) -> Unit)? = null,
+    totalContinueWatchingCount: Int = items.size,
+    movieContinueWatchingCount: Int = items.count(::isMovieContinueWatchingItem),
     onStartFromBeginning: (ContinueWatchingItem) -> Unit = {},
     showManualPlayOption: Boolean = false,
     onPlayManually: (ContinueWatchingItem) -> Unit = {},
@@ -317,6 +323,17 @@ fun ContinueWatchingSection(
             onPlayManually = {
                 onPlayManually(menuItem)
                 optionsItem = null
+            },
+            totalItemCount = totalContinueWatchingCount,
+            movieItemCount = movieContinueWatchingCount,
+            onClearAll = onClearAll?.let { clear ->
+                { scope ->
+                    val hasRemainingAfterClear = scope == ContinueWatchingClearScope.MOVIES_ONLY &&
+                        items.any { !isMovieContinueWatchingItem(it) }
+                    pendingFocusIndex = if (hasRemainingAfterClear) 0 else null
+                    clear(scope)
+                    optionsItem = null
+                }
             }
         )
     }
@@ -1121,7 +1138,10 @@ fun ContinueWatchingOptionsDialog(
     onDetails: () -> Unit,
     onStartFromBeginning: () -> Unit = {},
     showPlayManually: Boolean = false,
-    onPlayManually: () -> Unit = {}
+    onPlayManually: () -> Unit = {},
+    totalItemCount: Int = 1,
+    movieItemCount: Int = 0,
+    onClearAll: ((ContinueWatchingClearScope) -> Unit)? = null
 ) {
     val isPlayEnabled = LocalPlaybackAvailability.current.canStream(item)
     val title = when (item) {
@@ -1129,10 +1149,81 @@ fun ContinueWatchingOptionsDialog(
         is ContinueWatchingItem.NextUp -> item.info.name
     }
 
+    var confirmingClear by remember(item) { mutableStateOf(false) }
     val detailsFocusRequester = remember { FocusRequester() }
+    val cancelClearFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        detailsFocusRequester.requestFocus()
+    LaunchedEffect(confirmingClear) {
+        if (confirmingClear) {
+            runCatching { cancelClearFocusRequester.requestFocus() }
+        } else {
+            runCatching { detailsFocusRequester.requestFocus() }
+        }
+    }
+
+    if (confirmingClear && onClearAll != null) {
+        val hasMoviesAndOther = movieItemCount > 0 && movieItemCount < totalItemCount
+        val onlyMovies = movieItemCount > 0 && movieItemCount == totalItemCount
+
+        NuvioDialog(
+            onDismiss = { confirmingClear = false },
+            title = stringResource(R.string.cw_clear_confirm_title),
+            subtitle = stringResource(R.string.cw_clear_confirm_subtitle),
+            suppressFirstKeyUp = false
+        ) {
+            if (hasMoviesAndOther) {
+                Button(
+                    onClick = { onClearAll(ContinueWatchingClearScope.MOVIES_ONLY) },
+                    colors = ButtonDefaults.colors(
+                        containerColor = NuvioPrimitives.red600.copy(alpha = 0.25f),
+                        contentColor = Color(0xFFF44336)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.cw_clear_movies_only, movieItemCount))
+                }
+                Button(
+                    onClick = { onClearAll(ContinueWatchingClearScope.ALL) },
+                    colors = ButtonDefaults.colors(
+                        containerColor = NuvioPrimitives.red600.copy(alpha = 0.25f),
+                        contentColor = Color(0xFFF44336)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.cw_clear_all_items, totalItemCount))
+                }
+            } else {
+                val label = if (onlyMovies) {
+                    stringResource(R.string.cw_clear_movies_only, movieItemCount)
+                } else {
+                    stringResource(R.string.cw_clear_all_items, totalItemCount)
+                }
+                Button(
+                    onClick = { onClearAll(ContinueWatchingClearScope.ALL) },
+                    colors = ButtonDefaults.colors(
+                        containerColor = NuvioPrimitives.red600.copy(alpha = 0.25f),
+                        contentColor = Color(0xFFF44336)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(label)
+                }
+            }
+
+            Button(
+                onClick = { confirmingClear = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(cancelClearFocusRequester),
+                colors = ButtonDefaults.colors(
+                    containerColor = NuvioTheme.colors.BackgroundCard,
+                    contentColor = NuvioTheme.colors.TextPrimary
+                )
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+        return
     }
 
     NuvioDialog(
@@ -1188,6 +1279,19 @@ fun ContinueWatchingOptionsDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(stringResource(R.string.cw_action_remove))
+        }
+
+        if (onClearAll != null && totalItemCount > 1) {
+            Button(
+                onClick = { confirmingClear = true },
+                colors = ButtonDefaults.colors(
+                    containerColor = NuvioTheme.colors.BackgroundCard,
+                    contentColor = NuvioTheme.colors.TextPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.cw_action_clear_list))
+            }
         }
     }
 }

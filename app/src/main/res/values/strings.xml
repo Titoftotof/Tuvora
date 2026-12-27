@@ -169,6 +169,11 @@
     <string name="cw_action_go_to_details">Go to details</string>
     <string name="cw_action_start_from_beginning">Start from beginning</string>
     <string name="cw_action_remove">Remove</string>
+    <string name="cw_action_clear_list">Clear Continue Watching…</string>
+    <string name="cw_clear_confirm_title">Clear Continue Watching</string>
+    <string name="cw_clear_confirm_subtitle">Choose what you want to remove from this list.</string>
+    <string name="cw_clear_movies_only">Remove all movies (%1$d)</string>
+    <string name="cw_clear_all_items">Remove all items (%1$d)</string>
     <string name="cw_dialog_subtitle">Choose what you want to do with this item.</string>
     <string name="home_poster_dialog_subtitle">Title actions</string>
 

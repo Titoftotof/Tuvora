@@ -1979,11 +1979,13 @@ private suspend fun HomeViewModel.enrichInProgressItem(
     val shouldEnrichTmdb = currentTmdbSettings.enabled && currentTmdbSettings.enrichContinueWatching
 
     // Start TMDB ID resolve early (cache hit = instant, cache miss = network)
-    val tmdbIdDeferred = if (shouldEnrichTmdb) {
+    val tmdbIdDeferred = if (shouldEnrichTmdb && !isNonTmdbExternalId(item.progress.contentId)) {
         async(Dispatchers.IO) {
             val cacheKey = "${item.progress.contentType}:${item.progress.contentId}"
-            synchronized(cwTmdbIdCache) { cwTmdbIdCache[cacheKey] }
-                ?: runCatching { tmdbService.ensureTmdbId(item.progress.contentId, item.progress.contentType) }.getOrNull()
+            synchronized(cwTmdbIdCache) {
+                if (cwTmdbIdCache.containsKey(cacheKey)) return@async cwTmdbIdCache[cacheKey]
+            }
+            runCatching { tmdbService.ensureTmdbId(item.progress.contentId, item.progress.contentType) }.getOrNull()
         }
     } else null
 
@@ -2019,7 +2021,14 @@ private suspend fun HomeViewModel.enrichInProgressItem(
         val addonRating = resolveVideoForProgress(item.progress, meta)?.rating?.toFloat()
         val externalRating = run {
             val imdbId = extractImdbIdFromContentId(item.progress.contentId)
-            val tmdbIdStr = runCatching { tmdbService.ensureTmdbId(item.progress.contentId, item.progress.contentType) }.getOrNull()
+            val tmdbIdStr = if (isNonTmdbExternalId(item.progress.contentId)) {
+                null
+            } else {
+                val cacheKey = "${item.progress.contentType}:${item.progress.contentId}"
+                synchronized(cwTmdbIdCache) {
+                    if (cwTmdbIdCache.containsKey(cacheKey)) cwTmdbIdCache[cacheKey] else null
+                } ?: runCatching { tmdbService.ensureTmdbId(item.progress.contentId, item.progress.contentType) }.getOrNull()
+            }
             val tmdbIdInt = tmdbIdStr?.toIntOrNull()
             if (imdbId != null || tmdbIdInt != null) {
                 runCatching {
@@ -2074,11 +2083,13 @@ private suspend fun HomeViewModel.enrichNextUpItem(
     val shouldEnrichTmdb = currentTmdbSettings.enabled && currentTmdbSettings.enrichContinueWatching
 
     // Start TMDB ID resolve early (cache hit = instant, cache miss = network)
-    val tmdbIdDeferred = if (shouldEnrichTmdb) {
+    val tmdbIdDeferred = if (shouldEnrichTmdb && !isNonTmdbExternalId(progressSeed.contentId)) {
         async(Dispatchers.IO) {
             val cacheKey = "${progressSeed.contentType}:${progressSeed.contentId}"
-            synchronized(cwTmdbIdCache) { cwTmdbIdCache[cacheKey] }
-                ?: runCatching { tmdbService.ensureTmdbId(progressSeed.contentId, progressSeed.contentType) }.getOrNull()
+            synchronized(cwTmdbIdCache) {
+                if (cwTmdbIdCache.containsKey(cacheKey)) return@async cwTmdbIdCache[cacheKey]
+            }
+            runCatching { tmdbService.ensureTmdbId(progressSeed.contentId, progressSeed.contentType) }.getOrNull()
         }
     } else null
 
@@ -2123,7 +2134,14 @@ private suspend fun HomeViewModel.enrichNextUpItem(
         val addonRating = video?.rating?.toFloat()
         val externalRating = run {
             val imdbId = extractImdbIdFromContentId(item.info.contentId)
-            val tmdbIdStr = runCatching { tmdbService.ensureTmdbId(item.info.contentId, item.info.contentType) }.getOrNull()
+            val tmdbIdStr = if (isNonTmdbExternalId(item.info.contentId)) {
+                null
+            } else {
+                val cacheKey = "${item.info.contentType}:${item.info.contentId}"
+                synchronized(cwTmdbIdCache) {
+                    if (cwTmdbIdCache.containsKey(cacheKey)) cwTmdbIdCache[cacheKey] else null
+                } ?: runCatching { tmdbService.ensureTmdbId(item.info.contentId, item.info.contentType) }.getOrNull()
+            }
             val tmdbIdInt = tmdbIdStr?.toIntOrNull()
             if (imdbId != null || tmdbIdInt != null) {
                 runCatching {
@@ -3153,7 +3171,7 @@ private suspend fun HomeViewModel.resolveTmdbIdForNextUp(
         if (meta.id.startsWith("trakt:")) add(meta.id.substringAfter(':'))
     }
         .map { it.trim() }
-        .filter { it.isNotBlank() }
+        .filter { it.isNotBlank() && !isNonTmdbExternalId(it) }
         .distinct()
 
     for (candidate in candidates) {
@@ -3181,6 +3199,9 @@ private suspend fun HomeViewModel.resolveTmdbIdForNextUp(
     )
     return null
 }
+
+private fun isNonTmdbExternalId(id: String): Boolean =
+    id.startsWith("xtream:", ignoreCase = true) || id.startsWith("server:", ignoreCase = true)
 
 private fun shouldFetchNextUpTmdbFallback(
     item: ContinueWatchingItem.NextUp,
@@ -3334,5 +3355,74 @@ internal fun HomeViewModel.removeContinueWatchingPipeline(
             season = targetSeason,
             episode = targetEpisode
         )
+    }
+}
+
+internal fun isMovieContinueWatchingItem(item: ContinueWatchingItem): Boolean = when (item) {
+    is ContinueWatchingItem.InProgress ->
+        !isSeriesTypeCW(item.progress.contentType) &&
+            !item.progress.contentType.equals("anime", ignoreCase = true) &&
+            item.progress.season == null &&
+            item.progress.episode == null
+    is ContinueWatchingItem.NextUp -> false
+}
+
+internal fun shouldClearContinueWatchingItem(
+    item: ContinueWatchingItem,
+    scope: ContinueWatchingClearScope
+): Boolean = when (scope) {
+    ContinueWatchingClearScope.MOVIES_ONLY -> isMovieContinueWatchingItem(item)
+    ContinueWatchingClearScope.ALL -> true
+}
+
+internal fun HomeViewModel.clearContinueWatchingPipeline(
+    scope: ContinueWatchingClearScope
+) {
+    val currentState = _uiState.value
+    val allItems = currentState.continueWatchingItems + currentState.upcomingItems
+    val targets = allItems.filter { shouldClearContinueWatchingItem(it, scope) }
+    if (targets.isEmpty()) return
+
+    val inProgressContentIds = targets
+        .filterIsInstance<ContinueWatchingItem.InProgress>()
+        .map { it.progress.contentId }
+        .filter { it.isNotBlank() }
+        .distinct()
+    val nextUpDismissKeys = targets
+        .filterIsInstance<ContinueWatchingItem.NextUp>()
+        .map { nextUpDismissKey(it.info.contentId, it.info.seedSeason, it.info.seedEpisode) }
+        .distinct()
+
+    val remainingContinueWatching = currentState.continueWatchingItems.filterNot {
+        shouldClearContinueWatchingItem(it, scope)
+    }
+    val remainingUpcoming = currentState.upcomingItems.filterNot {
+        shouldClearContinueWatchingItem(it, scope)
+    }
+
+    _uiState.update { state ->
+        state.copy(
+            continueWatchingItems = state.continueWatchingItems.filterNot {
+                shouldClearContinueWatchingItem(it, scope)
+            },
+            upcomingItems = state.upcomingItems.filterNot {
+                shouldClearContinueWatchingItem(it, scope)
+            }
+        )
+    }
+
+    viewModelScope.launch {
+        if (inProgressContentIds.isNotEmpty()) {
+            watchProgressRepository.removeProgressBatch(inProgressContentIds)
+        }
+        for (dismissKey in nextUpDismissKeys) {
+            traktSettingsDataStore.addDismissedNextUpKey(dismissKey)
+        }
+        if (remainingContinueWatching.isEmpty() && remainingUpcoming.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching { cwEnrichmentCache.saveInProgressSnapshot(emptyList(), force = true) }
+                runCatching { cwEnrichmentCache.saveNextUpSnapshot(emptyList(), force = true) }
+            }
+        }
     }
 }

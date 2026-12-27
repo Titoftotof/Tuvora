@@ -6,6 +6,7 @@ import com.nuvio.tv.core.contracts.ContributedRowDeclaration
 import com.nuvio.tv.core.contracts.HomeSectionContributor
 import com.nuvio.tv.core.iptv.isXtream
 import com.nuvio.tv.core.iptv.isM3UBacked
+import com.nuvio.tv.core.iptv.IptvCatalogFreshness
 import com.nuvio.tv.core.iptv.IptvClientFactory
 import com.nuvio.tv.core.iptv.XtreamAccount
 import com.nuvio.tv.core.iptv.XtreamClient
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
@@ -63,9 +65,28 @@ class IptvHomeSectionContributor @Inject constructor(
         }
     }
 
+    private data class CachedPreviewRow(
+        val cachedAtMs: Long,
+        val indexBuiltAtMs: Long?,
+        val row: ContributedHomeRow
+    )
+
+    internal var clockMs: () -> Long = System::currentTimeMillis
+
     override val changes: Flow<Unit> = profileManager.activeProfileId.flatMapLatest { pid ->
-        combine(categoryStore.selectionsForProfile(pid), accountStore.accounts,
-            matchIndex.buildProgress.map { it.keys.toSet() }.distinctUntilChanged()) { selections, _, _ ->
+        val indexCompletions = matchIndex.buildProgress
+            .map { it.keys.toSet() }
+            .distinctUntilChanged()
+            .scan(emptySet<String>() to 0) { (prev, completed), next ->
+                next to (completed + if ((prev - next).isNotEmpty()) 1 else 0)
+            }
+            .map { it.second }
+            .distinctUntilChanged()
+        combine(
+            categoryStore.selectionsForProfile(pid).distinctUntilChanged(),
+            accountStore.accounts.distinctUntilChanged(),
+            indexCompletions
+        ) { selections, _, _ ->
             rememberDeclarations(pid, selections)
         }
     }
@@ -74,8 +95,8 @@ class IptvHomeSectionContributor @Inject constructor(
         declarations.takeIf { it.first == profileManager.activeProfileId.value }?.second.orEmpty()
 
     private val loads = Semaphore(3)
-    private val previewCache = object : LinkedHashMap<String, Pair<Long, ContributedHomeRow>>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ContributedHomeRow>>?) = size > 40
+    private val previewCache = object : LinkedHashMap<String, CachedPreviewRow>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPreviewRow>?) = size > 40
     }
 
     override suspend fun sections(forceRefresh: Boolean): List<ContributedHomeRow> {
@@ -83,9 +104,32 @@ class IptvHomeSectionContributor @Inject constructor(
         return loadRows(null)
     }
 
+    /** Pre-populates [previewCache] from the local index/DB only; never issues provider network calls. */
+    suspend fun prewarmLocalSections() {
+        loadRows(rowKey = null, force = false, localOnly = true)
+    }
+
     override suspend fun row(rowKey: String): ContributedHomeRow? = loadRows(rowKey, force = true).firstOrNull()
 
-    private suspend fun loadRows(rowKey: String?, force: Boolean = false): List<ContributedHomeRow> = withContext(Dispatchers.IO) {
+    private fun isCacheFresh(
+        cached: CachedPreviewRow,
+        account: XtreamAccount,
+        currentIndexBuiltAtMs: Long?,
+        nowMs: Long
+    ): Boolean {
+        if (cached.row.loadFailed) return false
+        if (currentIndexBuiltAtMs != null) {
+            return cached.indexBuiltAtMs == currentIndexBuiltAtMs
+        }
+        if (cached.indexBuiltAtMs != null) return false
+        return !IptvCatalogFreshness.stale(cached.cachedAtMs, account.autoRefreshHours, nowMs)
+    }
+
+    private suspend fun loadRows(
+        rowKey: String?,
+        force: Boolean = false,
+        localOnly: Boolean = false
+    ): List<ContributedHomeRow> = withContext(Dispatchers.IO) {
         val pid = profileManager.activeProfileId.value
         val selections = categoryStore.getSelectionsForProfile(pid).filter { it.enabled }.sortedBy { it.order }
         rememberDeclarations(pid, selections)
@@ -96,10 +140,17 @@ class IptvHomeSectionContributor @Inject constructor(
                     val account = accounts[selection.providerId] ?: return@withPermit null
                     val typeKey = if (selection.contentType == IptvHomeContentType.SERIES) XtreamAccount.TYPE_SERIES else XtreamAccount.TYPE_MOVIES
                     if (!account.typeEnabled(typeKey) || !account.allowsCategory(typeKey, selection.categoryId, selection.categoryName)) return@withPermit null
+                    val kind = if (selection.contentType == IptvHomeContentType.SERIES) MatchKind.SERIES else MatchKind.MOVIE
+                    val currentIndexBuiltAtMs = if (account.isXtream()) matchIndex.builtAt(account.id, kind) else null
                     val cacheKey = "$pid:${selection.rowKey}:${account.hashCode()}"
                     val previous = synchronized(previewCache) { previewCache[cacheKey] }
-                    if (!force && previous != null && System.nanoTime() - previous.first < 60_000_000_000L)
-                        return@withPermit previous.second
+                    val nowMs = clockMs()
+                    if (!force && previous != null && isCacheFresh(previous, account, currentIndexBuiltAtMs, nowMs)) {
+                        return@withPermit previous.row
+                    }
+                    if (localOnly && account.isXtream() && currentIndexBuiltAtMs == null) {
+                        return@withPermit null
+                    }
                     try {
                         val page = withTimeout(15_000) {
                             window(account, selection.contentType, selection.categoryId, 0, MAX_PREVIEW_ITEMS, selection.categoryName)
@@ -110,11 +161,19 @@ class IptvHomeSectionContributor @Inject constructor(
                             listId = "${selection.contentType.key}:${selection.categoryId}",
                             title = selection.categoryName, subtitle = account.name,
                             rawType = selection.contentType.rawType, items = page.items, hasMore = page.nextSkip != null
-                        ).also { row -> synchronized(previewCache) { previewCache[cacheKey] = System.nanoTime() to row } }
+                        ).also { row ->
+                            synchronized(previewCache) {
+                                previewCache[cacheKey] = CachedPreviewRow(
+                                    cachedAtMs = clockMs(),
+                                    indexBuiltAtMs = currentIndexBuiltAtMs,
+                                    row = row
+                                )
+                            }
+                        }
                     } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-                        previous?.second?.copy(loadFailed = true) ?: failureRow(selection, account.name)
+                        previous?.row?.copy(loadFailed = true) ?: failureRow(selection, account.name)
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { previous?.second?.copy(loadFailed = true) ?: failureRow(selection, account.name) }
+                    catch (_: Exception) { previous?.row?.copy(loadFailed = true) ?: failureRow(selection, account.name) }
                 }
             }
         }.awaitAll().filterNotNull()

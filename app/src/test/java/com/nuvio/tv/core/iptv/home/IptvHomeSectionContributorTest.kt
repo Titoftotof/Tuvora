@@ -115,4 +115,70 @@ class IptvHomeSectionContributorTest {
         assertTrue(contributor.sections(false).isEmpty())
         assertTrue(contributor.declaredRows().isEmpty())
     }
+
+    @Test fun `indexed xtream home rows stay cached until index builtAt changes`() = runTest {
+        val xtream = XtreamAccount("p1", "Panel", "http://panel.test", "u", "p", sourceType = XtreamAccount.SOURCE_XTREAM, autoRefreshHours = 24)
+        val sel = selection(xtream, IptvHomeContentType.MOVIES)
+        var builtAt = 1_000_000L
+        var now = 1_000_000L
+        contributor.clockMs = { now }
+        val xtreamClient = mockk<com.nuvio.tv.core.iptv.XtreamClient>(relaxed = true)
+        every { factory.clientFor(xtream) } returns xtreamClient
+        every { xtreamClient.buildStreamUrl(xtream, "movie", any(), any()) } answers { "http://panel.test/movie/${arg<Int>(2)}.mp4" }
+        coEvery { categories.getSelectionsForProfile(1) } returns listOf(sel)
+        coEvery { accounts.accountsForProfile(1) } returns listOf(xtream)
+        coEvery { index.builtAt(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE) } answers { builtAt }
+        coEvery { index.itemsFor(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, "category", 0, 21) } returns listOf(
+            com.nuvio.tv.core.iptv.match.IndexedItem(sid = 1, name = "Movie 1", year = 2025, tmdb = null, ext = "mp4", rating = 7.5f)
+        )
+
+        assertEquals(1, contributor.sections(false).single().items.size)
+        // Advance clock by 12 hours: same builtAt => cache hit, no extra SQLite scan.
+        now += 12L * 3_600_000L
+        assertEquals(1, contributor.sections(false).single().items.size)
+        io.mockk.coVerify(exactly = 1) { index.itemsFor(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, "category", 0, 21) }
+
+        // Daily index rebuild updates builtAt => cache invalidates immediately.
+        builtAt = 2_000_000L
+        coEvery { index.itemsFor(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, "category", 0, 21) } returns listOf(
+            com.nuvio.tv.core.iptv.match.IndexedItem(sid = 2, name = "New Movie", year = 2026, tmdb = null, ext = "mp4", rating = 8.0f)
+        )
+        assertEquals("New Movie", contributor.sections(false).single().items.single().name)
+        io.mockk.coVerify(exactly = 2) { index.itemsFor(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, "category", 0, 21) }
+    }
+
+    @Test fun `m3u home rows respect autoRefreshHours instead of 60 second expiry`() = runTest {
+        val m3u = a.copy(autoRefreshHours = 24)
+        var now = 10_000_000L
+        contributor.clockMs = { now }
+        coEvery { categories.getSelectionsForProfile(1) } returns listOf(selection(m3u))
+        coEvery { accounts.accountsForProfile(1) } returns listOf(m3u)
+        coEvery { db.pageVod(m3u.id, "category", 0, 21) } returns
+            listOf(ContentVod(1, "M3U Movie", null, "category", "https://a/1", "mp4"))
+
+        assertEquals("M3U Movie", contributor.sections(false).single().items.single().name)
+        // 6 hours later (< 24h): still cached.
+        now += 6L * 3_600_000L
+        assertEquals("M3U Movie", contributor.sections(false).single().items.single().name)
+        io.mockk.coVerify(exactly = 1) { db.pageVod(m3u.id, "category", 0, 21) }
+
+        // 24 hours after initial load: stale => reloads.
+        now += 18L * 3_600_000L
+        assertEquals("M3U Movie", contributor.sections(false).single().items.single().name)
+        io.mockk.coVerify(exactly = 2) { db.pageVod(m3u.id, "category", 0, 21) }
+    }
+
+    @Test fun `prewarmLocalSections skips unindexed xtream rows without network calls`() = runTest {
+        val xtream = XtreamAccount("p2", "Panel", "http://panel.test", "u", "p", sourceType = XtreamAccount.SOURCE_XTREAM)
+        val sel = selection(xtream, IptvHomeContentType.MOVIES)
+        val xtreamClient = mockk<com.nuvio.tv.core.iptv.XtreamClient>(relaxed = true)
+        every { factory.clientFor(xtream) } returns xtreamClient
+        coEvery { categories.getSelectionsForProfile(1) } returns listOf(sel)
+        coEvery { accounts.accountsForProfile(1) } returns listOf(xtream)
+        coEvery { index.builtAt(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE) } returns null
+
+        contributor.prewarmLocalSections()
+
+        io.mockk.coVerify(exactly = 0) { xtreamClient.vodMovies(any(), any()) }
+    }
 }

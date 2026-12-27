@@ -397,6 +397,33 @@ class WatchProgressPreferences @Inject constructor(
     }
 
     /**
+     * Remove watch progress for multiple content IDs in a single DataStore transaction.
+     */
+    suspend fun removeProgressForContentIds(
+        contentIds: Collection<String>,
+        profileId: Int = profileManager.activeProfileId.value
+    ) {
+        val targetIds = contentIds.filter { it.isNotBlank() }.toSet()
+        if (targetIds.isEmpty()) return
+        storageMutex.withLock {
+            ensureStorageLocked(profileId)
+            val current = readBucketsLocked(profileId)
+            val recent = current.recent.toMutableMap()
+            val archive = current.archive.toMutableMap()
+            val keysToRemove = (recent.keys + archive.keys).filter { key ->
+                key in targetIds || targetIds.any { id -> key.startsWith("${id}_s") }
+            }.distinct()
+            if (keysToRemove.isEmpty()) return@withLock
+            keysToRemove.forEach { key ->
+                recent.remove(key)
+                archive.remove(key)
+            }
+            Log.d(TAG, "removeProgressForContentIds removed=${keysToRemove.size} keys for ${targetIds.size} items entriesAfter=${recent.size + archive.size}")
+            writeBucketsLocked(profileId, current, WatchProgressBuckets(recent, archive))
+        }
+    }
+
+    /**
      * Mark content as completed
      */
     suspend fun markAsCompleted(

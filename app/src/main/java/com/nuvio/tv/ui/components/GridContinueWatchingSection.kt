@@ -37,7 +37,9 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.ContinueWatchingCardStyle
+import com.nuvio.tv.ui.screens.home.ContinueWatchingClearScope
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
+import com.nuvio.tv.ui.screens.home.isMovieContinueWatchingItem
 import kotlin.math.abs
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
@@ -47,6 +49,9 @@ fun GridContinueWatchingSection(
     onItemClick: (ContinueWatchingItem) -> Unit,
     onDetailsClick: (ContinueWatchingItem) -> Unit = onItemClick,
     onRemoveItem: (ContinueWatchingItem) -> Unit,
+    onClearAll: ((ContinueWatchingClearScope) -> Unit)? = null,
+    totalContinueWatchingCount: Int = items.size,
+    movieContinueWatchingCount: Int = items.count(::isMovieContinueWatchingItem),
     onStartFromBeginning: (ContinueWatchingItem) -> Unit = {},
     showManualPlayOption: Boolean = false,
     onPlayManually: (ContinueWatchingItem) -> Unit = {},
@@ -209,6 +214,17 @@ fun GridContinueWatchingSection(
             onPlayManually = {
                 onPlayManually(menuItem)
                 optionsItem = null
+            },
+            totalItemCount = totalContinueWatchingCount,
+            movieItemCount = movieContinueWatchingCount,
+            onClearAll = onClearAll?.let { clear ->
+                { scope ->
+                    val hasRemainingAfterClear = scope == ContinueWatchingClearScope.MOVIES_ONLY &&
+                        items.any { !isMovieContinueWatchingItem(it) }
+                    pendingFocusIndex = if (hasRemainingAfterClear) 0 else null
+                    clear(scope)
+                    optionsItem = null
+                }
             }
         )
     }

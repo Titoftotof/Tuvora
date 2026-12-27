@@ -7,6 +7,7 @@ import com.nuvio.tv.core.build.NoAddonsHintPolicy
 import com.nuvio.tv.ui.components.hasAnyIptvPlaylist
 import com.nuvio.tv.ui.theme.NuvioTheme
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -155,6 +156,22 @@ fun HomeScreen(
     // Track that catalog loading has started at least once (isLoading went true→false).
     var catalogLoadingStarted by rememberSaveable { mutableStateOf(false) }
     var posterOptionsTarget by remember { mutableStateOf<HomePosterOptionsTarget?>(null) }
+    val isSidebarExpanded = com.nuvio.tv.LocalSidebarExpanded.current
+    val onOpenSidebar = com.nuvio.tv.LocalOpenSidebar.current
+
+    // Root Home BackHandler: sits inside the NavHost destination so it takes priority over
+    // NavHost's internal PredictiveBackHandler when Home sits above another start destination
+    // (e.g. startOnLiveTv = true -> backStack = [XtreamHub, Home]). Without this, pressing
+    // Back on Home popped Home with saveState = false and destroyed HomeViewModel + HomeGate.
+    // Yields to inner BackHandlers (row-scroll-to-start, fullscreen trailer).
+    BackHandler(
+        enabled = !isSidebarExpanded &&
+            posterOptionsTarget == null &&
+            announcementQrCta == null &&
+            onOpenSidebar != null
+    ) {
+        onOpenSidebar?.invoke()
+    }
 
     LaunchedEffect(uiState.homeLayout) {
         if (uiState.homeLayout != HomeLayout.MODERN) {
@@ -196,25 +213,38 @@ fun HomeScreen(
 
     LaunchedEffect(
         uiState.isLoading,
+        uiState.installedAddonsCount,
         hasCatalogContent,
         hasCollectionContent,
         hasHeroContent,
         initialCwResolved,
         modernPresentationReady
     ) {
-        // Track that addons are known (even if isLoading flipped too fast to catch).
-        if (uiState.installedAddonsCount > 0) {
+        // Track that catalogs/content are known (installed add-ons or contributed IPTV/server rows).
+        if (HomeStableGatePolicy.hasCatalogLoadingStarted(
+                alreadyStarted = catalogLoadingStarted,
+                installedAddonsCount = uiState.installedAddonsCount,
+                hasCatalogContent = hasCatalogContent,
+                hasCollectionContent = hasCollectionContent,
+                hasHeroContent = hasHeroContent
+            )
+        ) {
             catalogLoadingStarted = true
         }
         // Wait until catalog loading has completed with content AND the CW
         // pipeline has completed its first emission.
         if (!homeStableGateReleased &&
-            catalogLoadingStarted &&
-            !uiState.isLoading &&
-            initialCwResolved &&
-            modernPresentationReady &&
-            // When addons are installed, require at least one catalog row.
-            (hasCatalogContent || uiState.installedAddonsCount == 0)
+            HomeStableGatePolicy.shouldRelease(
+                alreadyReleased = false,
+                catalogLoadingStarted = catalogLoadingStarted,
+                isLoading = uiState.isLoading,
+                initialCwResolved = initialCwResolved,
+                modernPresentationReady = modernPresentationReady,
+                hasCatalogContent = hasCatalogContent,
+                hasCollectionContent = hasCollectionContent,
+                hasHeroContent = hasHeroContent,
+                installedAddonsCount = uiState.installedAddonsCount
+            )
         ) {
             Log.d("HomeGate", "RELEASE: catalogs=$hasCatalogContent cwResolved=$initialCwResolved cwItems=${uiState.continueWatchingItems.size} addons=${uiState.installedAddonsCount}")
             homeStableGateReleased = true
@@ -667,6 +697,9 @@ private fun ClassicHomeRoute(
         onRemoveContinueWatching = { contentId, season, episode, isNextUp ->
             viewModel.onEvent(HomeEvent.OnRemoveContinueWatching(contentId, season, episode, isNextUp))
         },
+        onClearContinueWatching = { scope ->
+            viewModel.onEvent(HomeEvent.OnClearContinueWatching(scope))
+        },
         isCatalogItemWatched = isCatalogItemWatched,
         onCatalogItemLongPress = onCatalogItemLongPress,
         onRequestTrailerPreview = { item ->
@@ -726,6 +759,11 @@ private fun GridHomeRoute(
                 viewModel.onEvent(HomeEvent.OnRemoveContinueWatching(contentId, season, episode, isNextUp))
             }
         },
+        onClearContinueWatching = remember(viewModel) {
+            { scope ->
+                viewModel.onEvent(HomeEvent.OnClearContinueWatching(scope))
+            }
+        },
         isCatalogItemWatched = isCatalogItemWatched,
         onCatalogItemLongPress = onCatalogItemLongPress,
         onItemFocus = remember(viewModel) {
@@ -777,6 +815,11 @@ private fun ModernHomeRoute(
             viewModel.onEvent(HomeEvent.OnRemoveContinueWatching(contentId, season, episode, isNextUp))
         }
     }
+    val clearContinueWatching = remember(viewModel) {
+        { scope: ContinueWatchingClearScope ->
+            viewModel.onEvent(HomeEvent.OnClearContinueWatching(scope))
+        }
+    }
     val saveModernFocusState = remember(viewModel) {
         { vi: Int, vo: Int, rk: String?, ikm: Map<String, String>, m: Map<String, Int>, ma: Map<String, String>, ri: Int, ii: Int ->
             viewModel.saveFocusState(vi, vo, rk, ikm, m, ma, ri, ii)
@@ -809,6 +852,7 @@ private fun ModernHomeRoute(
         onLoadMoreCatalog = loadMoreCatalog,
         onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAll,
         onRemoveContinueWatching = removeContinueWatching,
+        onClearContinueWatching = clearContinueWatching,
         isCatalogItemWatched = isCatalogItemWatched,
         onCatalogItemLongPress = onCatalogItemLongPress,
         onNavigateToFolderDetail = onNavigateToFolderDetail,

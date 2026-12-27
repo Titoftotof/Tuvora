@@ -218,6 +218,11 @@ sealed class GridItem {
     ) : GridItem()
 }
 
+enum class ContinueWatchingClearScope {
+    MOVIES_ONLY,
+    ALL
+}
+
 sealed class HomeEvent {
     data class OnItemClick(val itemId: String, val itemType: String) : HomeEvent()
     data class OnLoadMoreCatalog(val catalogId: String, val addonId: String, val type: String) : HomeEvent()
@@ -226,6 +231,9 @@ sealed class HomeEvent {
         val season: Int? = null,
         val episode: Int? = null,
         val isNextUp: Boolean = false
+    ) : HomeEvent()
+    data class OnClearContinueWatching(
+        val scope: ContinueWatchingClearScope
     ) : HomeEvent()
     data object OnRetry : HomeEvent()
 }

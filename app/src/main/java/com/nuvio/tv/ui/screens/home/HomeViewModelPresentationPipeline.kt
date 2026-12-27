@@ -568,6 +568,13 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
         deferredEnrichItem = item
         return
     }
+    if (nativeIptvDetails && item.id in prefetchedExternalMetaIds) {
+        if (item.id !in _enrichedPreviews.value) {
+            addEnrichedPreview(item.id, findCatalogItemById(item.id) ?: item)
+        }
+        if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
+        return
+    }
     if (!nativeIptvDetails && (item.id in prefetchedTmdbIds || item.id in prefetchedExternalMetaIds)) {
         // Only external enrichment re-opens this gate, so a cached external result still shuts out
         // an unresolved TMDB fetch. That is unchanged from before and deliberate: TMDB is never
@@ -633,6 +640,10 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
         // The enrichment can proceed in the background without visual disruption.
         val alreadyEnriched = item.id in _enrichedPreviews.value
         if (willEnrich && !alreadyEnriched) setEnrichingItemId(item.id)
+        if (nativeIptvDetails && item.id in prefetchedExternalMetaIds) {
+            if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
+            return@launch
+        }
         if (!nativeIptvDetails && (item.id in prefetchedTmdbIds || item.id in prefetchedExternalMetaIds)) {
             if (!externalEnrichmentOutstanding(item.id)) {
                 if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
@@ -655,16 +666,26 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
             // Only the settled focus requests details; no whole-category provider scan.
             if (nativeIptvDetails) {
                 val outcome = fetchExternalMetaOutcome(item)
-                if (profileManager.activeProfileId.value == focusProfileId &&
-                    pendingTmdbEnrichItemId == item.id && outcome is ExternalMetaOutcome.Resolved) {
-                    updateCatalogItemWithMeta(item.id, outcome.meta)
-                    if (mdbListRepository.isAvailable(currentMdbListSettings) && currentMdbListSettings.showOnHero) {
-                        val ratings = mdbListRepository.getRatingsForMeta(outcome.meta, item.id, item.apiType)
-                        if (ratings != null && profileManager.activeProfileId.value == focusProfileId &&
-                            pendingTmdbEnrichItemId == item.id &&
-                            mdbListRepository.isAvailable(currentMdbListSettings) && currentMdbListSettings.showOnHero) {
-                            updateCatalogItemMdbListRatings(item.id, ratings.ratings)
+                if (profileManager.activeProfileId.value == focusProfileId) {
+                    when (outcome) {
+                        is ExternalMetaOutcome.Resolved -> {
+                            if (pendingTmdbEnrichItemId == item.id) {
+                                prefetchedExternalMetaIds.add(item.id)
+                                updateCatalogItemWithMeta(item.id, outcome.meta)
+                                if (mdbListRepository.isAvailable(currentMdbListSettings) && currentMdbListSettings.showOnHero) {
+                                    val ratings = mdbListRepository.getRatingsForMeta(outcome.meta, item.id, item.apiType)
+                                    if (ratings != null && profileManager.activeProfileId.value == focusProfileId &&
+                                        pendingTmdbEnrichItemId == item.id &&
+                                        mdbListRepository.isAvailable(currentMdbListSettings) && currentMdbListSettings.showOnHero) {
+                                        updateCatalogItemMdbListRatings(item.id, ratings.ratings)
+                                    }
+                                }
+                            }
                         }
+                        ExternalMetaOutcome.Final -> {
+                            prefetchedExternalMetaIds.add(item.id)
+                        }
+                        ExternalMetaOutcome.Failed -> Unit
                     }
                 }
                 return@launch

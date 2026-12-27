@@ -101,6 +101,7 @@ fun ClassicHomeContent(
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit,
     onNavigateToFolderDetail: (String, String) -> Unit = { _, _ -> },
     onRemoveContinueWatching: (String, Int?, Int?, Boolean) -> Unit,
+    onClearContinueWatching: (ContinueWatchingClearScope) -> Unit = {},
     isCatalogItemWatched: (MetaPreview) -> Boolean = { false },
     onCatalogItemLongPress: (MetaPreview, String) -> Unit = { _, _ -> },
     onRequestTrailerPreview: (MetaPreview) -> Unit,
@@ -685,6 +686,10 @@ fun ClassicHomeContent(
                         val isNextUp = item is ContinueWatchingItem.NextUp
                         onRemoveContinueWatching(contentId, season, episode, isNextUp)
                     },
+                    onClearAll = onClearContinueWatching,
+                    totalContinueWatchingCount = uiState.continueWatchingItems.size + uiState.upcomingItems.size,
+                    movieContinueWatchingCount = (uiState.continueWatchingItems + uiState.upcomingItems)
+                        .count(::isMovieContinueWatchingItem),
                     focusedItemIndex = when {
                         focusState.hasSavedFocus && focusState.focusedRowIndex == -1 -> focusState.focusedItemIndex
                         shouldRequestInitialFocus && !heroVisible -> 0
@@ -772,6 +777,10 @@ fun ClassicHomeContent(
                         val isNextUp = item is ContinueWatchingItem.NextUp
                         onRemoveContinueWatching(contentId, season, episode, isNextUp)
                     },
+                    onClearAll = onClearContinueWatching,
+                    totalContinueWatchingCount = uiState.continueWatchingItems.size + uiState.upcomingItems.size,
+                    movieContinueWatchingCount = (uiState.continueWatchingItems + uiState.upcomingItems)
+                        .count(::isMovieContinueWatchingItem),
                     blurUnwatchedEpisodes = uiState.blurUnwatchedEpisodes,
                     useEpisodeThumbnails = uiState.useEpisodeThumbnailsInCw,
                     focusRequesters = upcomingItemFocusRequesters,

@@ -167,6 +167,11 @@
     <string name="cw_action_go_to_details">Voir les détails</string>
     <string name="cw_action_start_from_beginning">Recommencer depuis le début</string>
     <string name="cw_action_remove">Retirer</string>
+    <string name="cw_action_clear_list">Vider Continuer à regarder…</string>
+    <string name="cw_clear_confirm_title">Vider Continuer à regarder</string>
+    <string name="cw_clear_confirm_subtitle">Choisissez ce que vous souhaitez retirer de cette liste.</string>
+    <string name="cw_clear_movies_only">Retirer tous les films (%1$d)</string>
+    <string name="cw_clear_all_items">Tout retirer (%1$d)</string>
     <string name="cw_dialog_subtitle">Choisissez l’action à effectuer pour cet élément.</string>
     <string name="home_poster_dialog_subtitle">Actions sur le titre</string>
 

@@ -133,6 +133,7 @@ fun ModernHomeContent(
     onLoadMoreCatalog: (String, String, String) -> Unit,
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit = { _, _, _ -> },
     onRemoveContinueWatching: (String, Int?, Int?, Boolean) -> Unit,
+    onClearContinueWatching: (ContinueWatchingClearScope) -> Unit = {},
     isCatalogItemWatched: (MetaPreview) -> Boolean = { false },
     onCatalogItemLongPress: (MetaPreview, String) -> Unit = { _, _ -> },
     onNavigateToFolderDetail: (String, String) -> Unit = { _, _ -> },
@@ -1282,6 +1283,9 @@ fun ModernHomeContent(
 
     val selectedOptionsItem = optionsItem.value
     if (selectedOptionsItem != null) {
+        val allContinueWatchingItems = uiState.continueWatchingItems + uiState.upcomingItems
+        val totalContinueWatchingCount = allContinueWatchingItems.size
+        val movieContinueWatchingCount = allContinueWatchingItems.count(::isMovieContinueWatchingItem)
         ContinueWatchingOptionsDialog(
             item = selectedOptionsItem,
             onDismiss = { optionsItem.value = null },
@@ -1310,6 +1314,17 @@ fun ModernHomeContent(
             showPlayManually = showContinueWatchingManualPlayOption,
             onPlayManually = {
                 onContinueWatchingPlayManually(selectedOptionsItem)
+                optionsItem.value = null
+            },
+            totalItemCount = totalContinueWatchingCount,
+            movieItemCount = movieContinueWatchingCount,
+            onClearAll = { scope ->
+                val hasRemainingInMainRow = scope == ContinueWatchingClearScope.MOVIES_ONLY &&
+                    uiState.continueWatchingItems.any { !isMovieContinueWatchingItem(it) }
+                pendingRowFocusKey.value = if (hasRemainingInMainRow) "continue_watching" else null
+                pendingRowFocusIndex.value = if (hasRemainingInMainRow) 0 else null
+                pendingRowFocusNonce.intValue++
+                onClearContinueWatching(scope)
                 optionsItem.value = null
             }
         )

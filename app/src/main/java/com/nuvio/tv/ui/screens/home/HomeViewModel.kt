@@ -706,6 +706,7 @@ class HomeViewModel @Inject constructor(
                 episode = event.episode,
                 isNextUp = event.isNextUp
             )
+            is HomeEvent.OnClearContinueWatching -> clearContinueWatching(event.scope)
             HomeEvent.OnRetry -> viewModelScope.launch {
                 // A failed manifest is what leaves an add-on without catalogs; reloading the rows alone
                 // never fetched it again.
@@ -812,6 +813,9 @@ class HomeViewModel @Inject constructor(
         episode = episode,
         isNextUp = isNextUp
     )
+
+    private fun clearContinueWatching(scope: ContinueWatchingClearScope) =
+        clearContinueWatchingPipeline(scope)
 
     private fun observeCollections() = observeCollectionsPipeline()
 

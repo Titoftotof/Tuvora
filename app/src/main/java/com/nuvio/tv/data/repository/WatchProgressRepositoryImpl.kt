@@ -868,6 +868,42 @@ class WatchProgressRepositoryImpl @Inject constructor(
         triggerRemoteSync(profileId = profileId)
     }
 
+    override suspend fun removeProgressBatch(contentIds: List<String>) {
+        val distinctIds = contentIds.filter { it.isNotBlank() }.distinct()
+        if (distinctIds.isEmpty()) return
+        val profileId = profileManager.activeProfileId.value
+        val remoteDeleteKeys = distinctIds
+            .flatMap { contentId -> resolveRemoteDeleteKeys(contentId, null, null, profileId = profileId) }
+            .distinct()
+        if (remoteDeleteKeys.isNotEmpty()) {
+            mutationStore.queueProgressDeletes(remoteDeleteKeys, profileId)
+        }
+        val providers = connectedProgressProviders()
+        if (providers.isNotEmpty()) {
+            supervisorScope {
+                providers.map { provider ->
+                    async {
+                        distinctIds.forEach { contentId ->
+                            provider.applyOptimisticRemoval(contentId, null, null)
+                            runCatching { provider.removeProgress(contentId, null, null) }
+                                .onFailure { error ->
+                                    Log.w(TAG, "Failed ${provider.providerId.storageId} batch progress removal", error)
+                                }
+                        }
+                    }
+                }.forEach { operation -> operation.await() }
+            }
+        }
+        watchProgressPreferences.removeProgressForContentIds(distinctIds, profileId)
+        if (authManager.canSync && remoteDeleteKeys.isNotEmpty()) {
+            watchProgressSyncService.deleteFromRemote(remoteDeleteKeys, profileId)
+                .onFailure { error ->
+                    Log.w(TAG, "removeProgressBatch remote delete failed; pending mutation retained", error)
+                }
+        }
+        triggerRemoteSync(profileId = profileId)
+    }
+
     override suspend fun removeFromHistory(contentId: String, videoId: String?, season: Int?, episode: Int?) {
         val profileId = profileManager.activeProfileId.value
         val remoteDeleteKeys = resolveRemoteDeleteKeys(contentId, season, episode, profileId = profileId)

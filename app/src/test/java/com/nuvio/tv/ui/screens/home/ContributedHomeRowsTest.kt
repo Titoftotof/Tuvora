@@ -60,4 +60,41 @@ class ContributedHomeRowsTest {
         assertEquals("Recently Added · Den", catalogRowTitle(catalogRow, showCatalogTypeSuffix = true, strTypeMovie = "Movie", strTypeSeries = "Series"))
         assertEquals("an add-on row keeps its suffix", "Top - Movie", catalogRowTitle(catalogRow.copy(addonId = "com.addon", catalogName = "top"), true, "Movie", "Series"))
     }
+
+    @Test
+    fun mergeContributedRowPreservesEnrichmentAndAvoidsNoOpDiff() {
+        val baseRow = row.toCatalogRow()
+        val enrichedItem = baseRow.items.single().copy(
+            background = "https://img/bg.jpg",
+            logo = "https://img/logo.png",
+            description = "Synopsis enrichi",
+            imdbRating = 8.4f,
+            genres = listOf("Action", "Sci-Fi"),
+            trailerYtIds = listOf("yt123"),
+        )
+        val existing = baseRow.copy(items = listOf(enrichedItem))
+
+        val merged = mergeContributedRowPreservingEnrichment(existing = existing, incoming = baseRow)
+
+        assertEquals("refreshing raw contributed items must not wipe enriched hero fields", existing, merged)
+    }
+
+    @Test
+    fun mergeContributedRowKeepsExistingEnrichmentWhenNewItemArrives() {
+        val baseRow = row.toCatalogRow()
+        val existingId = baseRow.items.single().id
+        val enrichedItem = baseRow.items.single().copy(
+            background = "https://img/bg.jpg",
+            logo = "https://img/logo.png",
+            description = "Synopsis enrichi",
+        )
+        val existing = baseRow.copy(items = listOf(enrichedItem))
+        val incoming = baseRow.copy(items = listOf(preview("ms:jellyfin:6f3c1a9e:u1:movie:new"), preview(existingId)))
+
+        val merged = mergeContributedRowPreservingEnrichment(existing = existing, incoming = incoming)
+
+        assertEquals(2, merged.items.size)
+        assertEquals("ms:jellyfin:6f3c1a9e:u1:movie:new", merged.items[0].id)
+        assertEquals(enrichedItem, merged.items[1])
+    }
 }
