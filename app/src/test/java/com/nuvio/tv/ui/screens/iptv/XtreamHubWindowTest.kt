@@ -26,6 +26,21 @@ class XtreamHubWindowTest {
     }
 
     @Test
+    fun `indexed movies and series page cleanly with custom initial page size`() {
+        val catalog = (0 until 650).toList()
+        val loaded = mutableListOf<Int>()
+        do {
+            val offset = loaded.size
+            val window = IndexedHubWindow(XtreamSection.MOVIES, offset, initialPageSize = 200)
+            assertEquals(if (offset == 0) 201 else 401, window.queryLimit)
+            val rows = catalog.drop(offset).take(window.queryLimit)
+            val (page, more) = window.split(rows)
+            loaded.addAll(page)
+        } while (more)
+        assertEquals(catalog, loaded)
+    }
+
+    @Test
     fun `indexed live keeps the original window including its lookahead`() {
         for (offset in listOf(0, 400)) {
             val window = IndexedHubWindow(XtreamSection.LIVE, offset)

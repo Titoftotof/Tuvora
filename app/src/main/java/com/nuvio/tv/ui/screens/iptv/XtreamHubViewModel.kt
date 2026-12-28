@@ -177,13 +177,44 @@ data class XtreamHubUiState(
  */
 private const val PAGE_SIZE = 400
 private const val INITIAL_VOD_PAGE_SIZE = 80
+private const val RATING_SORT_INITIAL_VOD_PAGE_SIZE = 200
 
 /** Only for the local Xtream index. The extra row is a lookahead, never a displayed item. */
-internal class IndexedHubWindow(section: XtreamSection, offset: Int) {
-    private val size = if (section != XtreamSection.LIVE && offset == 0) INITIAL_VOD_PAGE_SIZE else PAGE_SIZE
+internal class IndexedHubWindow(
+    section: XtreamSection,
+    offset: Int,
+    initialPageSize: Int = INITIAL_VOD_PAGE_SIZE,
+) {
+    private val size = if (section != XtreamSection.LIVE && offset == 0) initialPageSize else PAGE_SIZE
     val queryLimit = size + 1
 
     fun <T> split(rows: List<T>): Pair<List<T>, Boolean> = rows.take(size) to (rows.size > size)
+}
+
+internal fun sortXtreamVodItems(
+    items: List<XtreamHubItem>,
+    sortOrder: VodSortOrder,
+    ratingSource: PosterRatingSource = PosterRatingSource.CATALOG,
+): List<XtreamHubItem> {
+    if (items.size <= 1 || sortOrder == VodSortOrder.PLAYLIST_ORDER) return items
+    return when (sortOrder) {
+        VodSortOrder.PLAYLIST_ORDER -> items
+        VodSortOrder.RECENTLY_ADDED -> items.sortedWith(
+            compareBy<XtreamHubItem> { if ((it.addedAt ?: 0L) > 0L) 0 else 1 }
+                .thenByDescending { it.addedAt ?: 0L }
+        )
+        VodSortOrder.RATING -> items.sortedWith(
+            compareBy<XtreamHubItem> { if ((it.resolvedPosterRating(ratingSource) ?: 0f) > 0f) 0 else 1 }
+                .thenByDescending { it.resolvedPosterRating(ratingSource) ?: 0f }
+                .thenByDescending { it.imdbRating ?: 0f }
+        )
+        VodSortOrder.RELEASE_YEAR -> items.sortedWith(
+            compareBy<XtreamHubItem> { if ((it.year ?: 0) > 0) 0 else 1 }
+                .thenByDescending { it.year ?: 0 }
+                .thenBy { if ((it.resolvedPosterRating(ratingSource) ?: 0f) > 0f) 0 else 1 }
+                .thenByDescending { it.resolvedPosterRating(ratingSource) ?: 0f }
+        )
+    }
 }
 
 /** How many category fetches may be in flight (fetching + parsing) at the same time. */
@@ -393,7 +424,29 @@ class XtreamHubViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { source ->
                     currentPosterRatingSource = source
-                    _uiState.update { it.copy(posterRatingSource = source) }
+                    reSortCachedRatingLists(source)
+                    _uiState.update { state ->
+                        val resortVisible =
+                            state.section != XtreamSection.LIVE &&
+                                (state.vodSortOrder == VodSortOrder.RATING || state.vodSortOrder == VodSortOrder.RELEASE_YEAR)
+                        if (!resortVisible) {
+                            state.copy(posterRatingSource = source)
+                        } else {
+                            val resortedCategories = state.itemsByCategory.mapValues { (_, list) ->
+                                sortXtreamVodItems(list, state.vodSortOrder, source)
+                            }
+                            val resortedSearch = if (state.vodSearchResults.size > 1) {
+                                sortXtreamVodItems(state.vodSearchResults, state.vodSortOrder, source)
+                            } else {
+                                state.vodSearchResults
+                            }
+                            state.copy(
+                                posterRatingSource = source,
+                                itemsByCategory = resortedCategories,
+                                vodSearchResults = resortedSearch,
+                            )
+                        }
+                    }
                     if (shouldFetchPosterRatings()) {
                         posterRatingNegativeKeys.clear()
                         enqueuePosterRatingsForVisibleState()
@@ -519,7 +572,12 @@ class XtreamHubViewModel @Inject constructor(
         val section = current.section
         val cachedItems = if (acc != null && section != XtreamSection.LIVE) {
             current.categories.mapNotNull { c ->
-                itemsCache[itemsCacheKey(acc.id, section, order, c.id)]?.let { c.id to it }
+                val cacheKey = itemsCacheKey(acc.id, section, order, c.id)
+                itemsCache[cacheKey]?.let { list ->
+                    val hydrated = hydrateAndSort(list, order)
+                    if (hydrated != list) itemsCache[cacheKey] = hydrated
+                    c.id to hydrated
+                }
             }.toMap()
         } else {
             emptyMap()
@@ -551,6 +609,9 @@ class XtreamHubViewModel @Inject constructor(
                 vodSearchResults = sortedSearchResults,
             )
         }
+        if (shouldFetchPosterRatings()) {
+            enqueuePosterRatingsForVisibleState()
+        }
     }
 
     fun selectSection(section: XtreamSection) {
@@ -565,7 +626,14 @@ class XtreamHubViewModel @Inject constructor(
         val cached = if (catKey != null && section != XtreamSection.LIVE) categoriesCache[catKey] else null
         if (acc != null && cached != null && acc.typeEnabled(section.typeKey)) {
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
-            val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
+            val items = visible.mapNotNull { c ->
+                val cacheKey = itemsCacheKey(acc.id, section, sortOrder, c.id)
+                itemsCache[cacheKey]?.let { list ->
+                    val hydrated = hydrateAndSort(list, sortOrder)
+                    if (hydrated != list) itemsCache[cacheKey] = hydrated
+                    c.id to hydrated
+                }
+            }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
             deferredPosters.remove(acc.id to section)?.let { (key, missing) ->
@@ -588,6 +656,9 @@ class XtreamHubViewModel @Inject constructor(
                     vodSearchLoad = LoadStatus.Idle,
                     error = null,
                 )
+            }
+            if (items.isNotEmpty()) {
+                enqueuePosterRatingsForItems(items.values.flatten())
             }
             rememberSelection()
             return
@@ -653,7 +724,7 @@ class XtreamHubViewModel @Inject constructor(
             if (catalogEpoch(acc.id) != epoch || !isCurrent(acc.id, section)) return@launch
             val found = outcome.valueOrNull()
             if (found != null) {
-                val hydrated = applyCachedPosterRatings(found)
+                val hydrated = hydrateAndSort(found, _uiState.value.vodSortOrder)
                 _uiState.update {
                     it.copy(
                         vodSearchResults = hydrated,
@@ -1151,7 +1222,12 @@ class XtreamHubViewModel @Inject constructor(
         categoriesCache[catKey]?.let { cached ->
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
             val items = visible.mapNotNull { c ->
-                itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to applyCachedPosterRatings(it) }
+                val cacheKey = itemsCacheKey(acc.id, section, sortOrder, c.id)
+                itemsCache[cacheKey]?.let { list ->
+                    val hydrated = hydrateAndSort(list, sortOrder)
+                    if (hydrated != list) itemsCache[cacheKey] = hydrated
+                    c.id to hydrated
+                }
             }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
@@ -1266,9 +1342,10 @@ class XtreamHubViewModel @Inject constructor(
         val key = itemsCacheKey(acc.id, section, sortOrder, categoryId)
         // Cache hit: restore items instantly without a network round-trip.
         itemsCache[key]?.let { cached ->
-            val hydrated = applyCachedPosterRatings(cached)
-            if (hydrated !== cached) itemsCache[key] = hydrated
-            if (categoryId !in _uiState.value.itemsByCategory) {
+            val hydrated = hydrateAndSort(cached, sortOrder)
+            if (hydrated != cached) itemsCache[key] = hydrated
+            val existingUi = _uiState.value.itemsByCategory[categoryId]
+            if (existingUi == null || existingUi != hydrated) {
                 val cachedTotal = totalCountCache[totalCountCacheKey(acc.id, section, categoryId)]
                 _uiState.update {
                     it.copy(
@@ -1342,7 +1419,7 @@ class XtreamHubViewModel @Inject constructor(
                 if (catalogEpoch(acc.id) != epoch) return@launch
                 val seen = existing.mapTo(HashSet(existing.size)) { it.cardId }
                 val fresh = applyCachedPosterRatings(window.items.filter { it.cardId !in seen })
-                val merged = existing + fresh
+                val merged = sortVodItemsIfNeeded(existing + fresh, sortOrder)
                 itemsCache[key] = merged
                 val stillMore = window.hasMore && fresh.isNotEmpty()
                 hasMoreCache[key] = stillMore
@@ -1393,7 +1470,17 @@ class XtreamHubViewModel @Inject constructor(
         val client = clientFactory.clientFor(acc) as com.nuvio.tv.core.iptv.XtreamClient
         val measure = com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && section != XtreamSection.LIVE
         val started = if (measure) System.nanoTime() else 0L
-        val window = IndexedHubWindow(section, offset)
+        val initialPageSize = if (
+            section != XtreamSection.LIVE &&
+            offset == 0 &&
+            sortOrder == VodSortOrder.RATING &&
+            currentPosterRatingSource.requiresMdbListLookup
+        ) {
+            RATING_SORT_INITIAL_VOD_PAGE_SIZE
+        } else {
+            INITIAL_VOD_PAGE_SIZE
+        }
+        val window = IndexedHubWindow(section, offset, initialPageSize = initialPageSize)
         val rows = matchIndex.itemsFor(acc.id, section.matchKind, categoryId, offset, window.queryLimit, sortOrder)
         val fetched = if (measure) System.nanoTime() else 0L
         val (page, hasMore) = window.split(rows)
@@ -1647,7 +1734,7 @@ class XtreamHubViewModel @Inject constructor(
             return
         }
         val (rawItems, hasMore, totalCount) = window
-        val items = applyCachedPosterRatings(rawItems)
+        val items = hydrateAndSort(rawItems, sortOrder)
         itemsCache[key] = items
         hasMoreCache[key] = hasMore
         if (totalCount != null) {
@@ -1774,31 +1861,46 @@ class XtreamHubViewModel @Inject constructor(
         return items
     }
 
-    private fun sortVodItemsIfNeeded(items: List<XtreamHubItem>, sortOrder: VodSortOrder): List<XtreamHubItem> =
+    private fun hydrateAndSort(
+        items: List<XtreamHubItem>,
+        sortOrder: VodSortOrder,
+        ratingSource: PosterRatingSource = currentPosterRatingSource,
+    ): List<XtreamHubItem> =
+        sortVodItemsIfNeeded(applyCachedPosterRatings(items), sortOrder, ratingSource)
+
+    private fun sortVodItemsIfNeeded(
+        items: List<XtreamHubItem>,
+        sortOrder: VodSortOrder,
+        ratingSource: PosterRatingSource = currentPosterRatingSource,
+    ): List<XtreamHubItem> =
         if (sortOrder == VodSortOrder.RELEASE_YEAR || sortOrder == VodSortOrder.RATING) {
-            sortVodItems(items, sortOrder)
+            sortVodItems(items, sortOrder, ratingSource)
         } else {
             items
         }
 
-    private fun sortVodItems(items: List<XtreamHubItem>, sortOrder: VodSortOrder): List<XtreamHubItem> {
-        if (items.size <= 1 || sortOrder == VodSortOrder.PLAYLIST_ORDER) return items
-        return when (sortOrder) {
-            VodSortOrder.PLAYLIST_ORDER -> items
-            VodSortOrder.RECENTLY_ADDED -> items.sortedWith(
-                compareBy<XtreamHubItem> { if ((it.addedAt ?: 0L) > 0L) 0 else 1 }
-                    .thenByDescending { it.addedAt ?: 0L }
-            )
-            VodSortOrder.RATING -> items.sortedWith(
-                compareBy<XtreamHubItem> { if ((it.imdbRating ?: 0f) > 0f) 0 else 1 }
-                    .thenByDescending { it.imdbRating ?: 0f }
-            )
-            VodSortOrder.RELEASE_YEAR -> items.sortedWith(
-                compareBy<XtreamHubItem> { if ((it.year ?: 0) > 0) 0 else 1 }
-                    .thenByDescending { it.year ?: 0 }
-                    .thenBy { if ((it.imdbRating ?: 0f) > 0f) 0 else 1 }
-                    .thenByDescending { it.imdbRating ?: 0f }
-            )
+    private fun sortVodItems(
+        items: List<XtreamHubItem>,
+        sortOrder: VodSortOrder,
+        ratingSource: PosterRatingSource = currentPosterRatingSource,
+    ): List<XtreamHubItem> = sortXtreamVodItems(items, sortOrder, ratingSource)
+
+    private fun sortOrderFromItemsCacheKey(key: String): VodSortOrder? {
+        val marker = when {
+            key.contains("|${XtreamSection.MOVIES.name}|") -> "|${XtreamSection.MOVIES.name}|"
+            key.contains("|${XtreamSection.SERIES.name}|") -> "|${XtreamSection.SERIES.name}|"
+            else -> return null
+        }
+        val sortName = key.substringAfterLast(marker).substringBefore('|')
+        return runCatching { VodSortOrder.valueOf(sortName) }.getOrNull()
+    }
+
+    private fun reSortCachedRatingLists(source: PosterRatingSource) {
+        for (entry in itemsCache.entries) {
+            val cacheOrder = sortOrderFromItemsCacheKey(entry.key) ?: continue
+            if (cacheOrder != VodSortOrder.RATING && cacheOrder != VodSortOrder.RELEASE_YEAR) continue
+            val sorted = sortVodItems(entry.value, cacheOrder, source)
+            if (sorted != entry.value) entry.setValue(sorted)
         }
     }
 
@@ -1838,7 +1940,7 @@ class XtreamHubViewModel @Inject constructor(
 
     private fun shouldFetchPosterRatings(): Boolean =
         currentPosterRatingSource.requiresMdbListLookup &&
-            _uiState.value.showImdbRatings &&
+            (_uiState.value.showImdbRatings || _uiState.value.vodSortOrder == VodSortOrder.RATING) &&
             mdbListRepository.isAvailable(currentMdbListSettings)
 
     private fun posterRatingCacheKey(item: XtreamHubItem): String? {
@@ -1937,7 +2039,8 @@ class XtreamHubViewModel @Inject constructor(
     }
 
     private fun applyPosterRatingsBatch(resolved: Map<String, Pair<Float?, Float?>>) {
-        fun patchList(list: List<XtreamHubItem>): List<XtreamHubItem> {
+        val ratingSource = currentPosterRatingSource
+        fun patchAndSortList(list: List<XtreamHubItem>, sortOrder: VodSortOrder?): List<XtreamHubItem> {
             var changed = false
             val patched = list.map { item ->
                 val key = posterRatingCacheKey(item) ?: return@map item
@@ -1951,22 +2054,29 @@ class XtreamHubViewModel @Inject constructor(
                     item
                 }
             }
-            return if (changed) patched else list
+            if (!changed) return list
+            return if (sortOrder == VodSortOrder.RATING || sortOrder == VodSortOrder.RELEASE_YEAR) {
+                sortXtreamVodItems(patched, sortOrder, ratingSource)
+            } else {
+                patched
+            }
         }
 
         for (entry in itemsCache.entries) {
-            val patched = patchList(entry.value)
+            val cacheOrder = sortOrderFromItemsCacheKey(entry.key)
+            val patched = patchAndSortList(entry.value, cacheOrder)
             if (patched !== entry.value) entry.setValue(patched)
         }
 
         _uiState.update { state ->
+            val activeSortOrder = if (state.section == XtreamSection.LIVE) null else state.vodSortOrder
             var changed = false
             val updatedCategories = state.itemsByCategory.mapValues { (_, list) ->
-                val patched = patchList(list)
+                val patched = patchAndSortList(list, activeSortOrder)
                 if (patched !== list) changed = true
                 patched
             }
-            val updatedSearch = patchList(state.vodSearchResults)
+            val updatedSearch = patchAndSortList(state.vodSearchResults, activeSortOrder)
             if (updatedSearch !== state.vodSearchResults) changed = true
             if (changed) {
                 state.copy(
