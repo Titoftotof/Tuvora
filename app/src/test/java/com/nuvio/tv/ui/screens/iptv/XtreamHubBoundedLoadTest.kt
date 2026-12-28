@@ -125,6 +125,7 @@ class XtreamHubBoundedLoadTest {
             every { posterCardCornerRadiusDp } returns flowOf(12)
             every { posterLabelsEnabled } returns flowOf(true)
             every { homeImdbRatingsVisibility } returns flowOf(com.nuvio.tv.domain.model.HomeImdbRatingsVisibility.SHOW_ALL)
+            every { posterRatingSource } returns flowOf(com.nuvio.tv.domain.model.PosterRatingSource.CATALOG)
             every { iptvStartOnLiveTv } returns flowOf(false)
         }
         val context = mockk<Context>(relaxed = true) { every { getString(any()) } returns "unreachable" }

@@ -1064,6 +1064,14 @@
     <string name="layout_overall_ratings">Notes globales</string>
     <string name="layout_overall_ratings_sub_on">Les notes standard et TMDB sont affichées.</string>
     <string name="layout_overall_ratings_sub_off">Les notes standard et TMDB sont masquées. Les paramètres du fournisseur MDBList sont prioritaires sur les pages de détail.</string>
+    <string name="layout_poster_rating_source">Source des notes sur les jaquettes</string>
+    <string name="layout_poster_rating_source_sub">Choisir quelle note afficher sur les jaquettes de l’accueil et des films/séries IPTV.</string>
+    <string name="layout_poster_rating_source_catalog">Catalogue</string>
+    <string name="layout_poster_rating_source_catalog_desc">Utiliser la note d’origine de chaque catalogue (panel IPTV, TMDB, addon).</string>
+    <string name="layout_poster_rating_source_imdb">IMDb</string>
+    <string name="layout_poster_rating_source_imdb_desc">Afficher les notes IMDb via MDBList (repli sur le catalogue si indisponible).</string>
+    <string name="layout_poster_rating_source_tmdb">TMDB</string>
+    <string name="layout_poster_rating_source_tmdb_desc">Afficher les notes TMDB via MDBList (repli sur le catalogue si indisponible).</string>
     <string name="layout_episode_ratings">Notes des épisodes</string>
     <string name="layout_episode_ratings_sub">Choisir quelles notes d’épisodes sont visibles.</string>
     <string name="layout_ratings_show">Afficher</string>

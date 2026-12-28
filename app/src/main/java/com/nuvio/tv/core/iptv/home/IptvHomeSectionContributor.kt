@@ -219,7 +219,8 @@ class IptvHomeSectionContributor @Inject constructor(
         val client = clientFactory.clientFor(account)
         fun item(
             sid: Int, name: String, poster: String?, url: String = "",
-            plot: String? = null, rating: String? = null, year: String? = null
+            plot: String? = null, rating: String? = null, year: String? = null,
+            tmdbId: Int? = null
         ): MetaPreview {
             val id = if (series) XtreamItemRegistry.seriesId(account.id, sid)
                 else XtreamItemRegistry.vodId(account.id, sid)
@@ -234,7 +235,8 @@ class IptvHomeSectionContributor @Inject constructor(
                 id = id, type = if (series) ContentType.SERIES else ContentType.MOVIE,
                 rawType = type.rawType, name = name, poster = poster, posterShape = PosterShape.POSTER,
                 background = null, logo = null, description = plot, releaseInfo = year,
-                imdbRating = rating?.toFloatOrNull(), genres = emptyList()
+                imdbRating = rating?.toFloatOrNull(), genres = emptyList(),
+                tmdbId = tmdbId?.takeIf { it > 0 }
             )
         }
         val rows = when {
@@ -242,16 +244,16 @@ class IptvHomeSectionContributor @Inject constructor(
                 matchIndex.itemsFor(account.id, kind, categoryId, offset, limit + 1).map {
                     item(it.sid, it.name, it.poster,
                         if (series) "" else (client as XtreamClient).buildStreamUrl(account, "movie", it.sid, it.ext ?: "mp4"),
-                        rating = it.rating?.toString(), year = it.year?.toString())
+                        rating = it.rating?.toString(), year = it.year?.toString(), tmdbId = it.tmdb)
                 }
             account.isM3UBacked() && series ->
                 contentDb.pageSeries(account.id, categoryId, offset, limit + 1).map { item(it.sid, it.name, it.logo) }
             account.isM3UBacked() ->
                 contentDb.pageVod(account.id, categoryId, offset, limit + 1).map { item(it.sid, it.name, it.logo, it.url) }
             series -> client.series(account, categoryId).getOrThrow().drop(offset).take(limit + 1)
-                .map { item(it.seriesId, it.name, it.poster, plot = it.plot, rating = it.rating) }
+                .map { item(it.seriesId, it.name, it.poster, plot = it.plot, rating = it.rating, tmdbId = it.tmdb) }
             else -> client.vodMovies(account, categoryId).getOrThrow().drop(offset).take(limit + 1)
-                .map { item(it.streamId, it.name, it.poster, it.streamUrl, rating = it.rating) }
+                .map { item(it.streamId, it.name, it.poster, it.streamUrl, rating = it.rating, tmdbId = it.tmdb) }
         }
         return ContributedPage(rows.take(limit), if (rows.size > limit) offset + limit else null)
     }

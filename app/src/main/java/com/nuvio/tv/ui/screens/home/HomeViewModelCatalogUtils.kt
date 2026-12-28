@@ -121,11 +121,12 @@ internal fun HomeViewModel.replaceCatalogRow(key: String, row: CatalogRow) {
         val mergedItems = if (previousById != null) {
             row.items.map { newItem ->
                 val prev = previousById[newItem.id]
-                if (prev?.mdbListRatings != null && newItem.mdbListRatings == null) {
+                if (prev != null && (prev.mdbListRatings != null || prev.hasResolvedPosterSourceRatings())) {
                     newItem.copy(
-                        mdbListRatings = prev.mdbListRatings,
-                        mdbListRatingOrder = prev.mdbListRatingOrder,
-                        imdbRating = prev.mdbListRatings.imdb?.toFloat() ?: newItem.imdbRating
+                        mdbListRatings = newItem.mdbListRatings ?: prev.mdbListRatings,
+                        mdbListRatingOrder = if (newItem.mdbListRatings != null) newItem.mdbListRatingOrder else prev.mdbListRatingOrder,
+                        posterImdbRating = newItem.posterImdbRating ?: prev.posterImdbRating,
+                        posterTmdbRating = newItem.posterTmdbRating ?: prev.posterTmdbRating
                     )
                 } else newItem
             }

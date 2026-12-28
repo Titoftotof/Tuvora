@@ -40,10 +40,12 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.nuvio.tv.domain.model.DiscoverLocation
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.HomeLayout
 import com.nuvio.tv.domain.model.IptvSidebarMode
+import com.nuvio.tv.domain.model.PosterRatingSource
 import com.nuvio.tv.domain.model.SidebarDestination
 import com.nuvio.tv.ui.components.ClassicLayoutPreview
 import com.nuvio.tv.ui.components.GridLayoutPreview
@@ -172,6 +174,8 @@ internal fun LayoutHomeContentSection(
         checked = uiState.hideUnreleasedContent,
         onToggle = { onEvent(LayoutSettingsEvent.SetHideUnreleasedContent(!uiState.hideUnreleasedContent)) }
     )
+    var showPosterRatingSourceDialog by rememberSaveable { mutableStateOf(false) }
+
     SettingsToggleRow(
         title = stringResource(R.string.layout_overall_ratings),
         subtitle = stringResource(
@@ -191,6 +195,25 @@ internal fun LayoutHomeContentSection(
             onEvent(LayoutSettingsEvent.SetHomeImdbRatingsVisibility(visibility))
         }
     )
+    if (uiState.homeImdbRatingsVisibility.showRatings) {
+        SettingsActionRow(
+            title = stringResource(R.string.layout_poster_rating_source),
+            subtitle = stringResource(R.string.layout_poster_rating_source_sub),
+            value = posterRatingSourceLabel(uiState.posterRatingSource),
+            onClick = { showPosterRatingSourceDialog = true }
+        )
+    }
+
+    if (showPosterRatingSourceDialog) {
+        PosterRatingSourceDialog(
+            currentSource = uiState.posterRatingSource,
+            onSourceSelected = { source ->
+                onEvent(LayoutSettingsEvent.SetPosterRatingSource(source))
+                showPosterRatingSourceDialog = false
+            },
+            onDismiss = { showPosterRatingSourceDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -589,5 +612,49 @@ private fun DiscoverLocationDialog(
         onDismiss = onDismiss,
         width = 460.dp,
         maxHeight = 320.dp
+    )
+}
+
+@Composable
+private fun posterRatingSourceLabel(source: PosterRatingSource): String =
+    when (source) {
+        PosterRatingSource.CATALOG -> stringResource(R.string.layout_poster_rating_source_catalog)
+        PosterRatingSource.IMDB -> stringResource(R.string.layout_poster_rating_source_imdb)
+        PosterRatingSource.TMDB -> stringResource(R.string.layout_poster_rating_source_tmdb)
+    }
+
+@Composable
+private fun PosterRatingSourceDialog(
+    currentSource: PosterRatingSource,
+    onSourceSelected: (PosterRatingSource) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        SettingsPickerOption(
+            PosterRatingSource.CATALOG,
+            stringResource(R.string.layout_poster_rating_source_catalog),
+            stringResource(R.string.layout_poster_rating_source_catalog_desc)
+        ),
+        SettingsPickerOption(
+            PosterRatingSource.IMDB,
+            stringResource(R.string.layout_poster_rating_source_imdb),
+            stringResource(R.string.layout_poster_rating_source_imdb_desc)
+        ),
+        SettingsPickerOption(
+            PosterRatingSource.TMDB,
+            stringResource(R.string.layout_poster_rating_source_tmdb),
+            stringResource(R.string.layout_poster_rating_source_tmdb_desc)
+        )
+    )
+
+    SettingsSingleChoiceDialog(
+        title = stringResource(R.string.layout_poster_rating_source),
+        subtitle = stringResource(R.string.layout_poster_rating_source_sub),
+        options = options,
+        selectedValue = currentSource,
+        onOptionSelected = onSourceSelected,
+        onDismiss = onDismiss,
+        width = 480.dp,
+        maxHeight = 380.dp
     )
 }

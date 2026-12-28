@@ -177,6 +177,8 @@ internal data class ModernCatalogRowBuildCacheEntry(
     val useLandscapePosters: Boolean,
     val showCatalogTypeSuffix: Boolean,
     val showImdbRatings: Boolean,
+    val posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     val localeTag: String,
     val mappedRow: HeroCarouselRow
 )
@@ -210,6 +212,8 @@ internal data class CachedCarouselItem(
     val useLandscapePosters: Boolean,
     val showFullReleaseDate: Boolean,
     val showImdbRatings: Boolean,
+    val posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     val carouselItem: ModernCarouselItem
 )
 
@@ -464,6 +468,8 @@ internal fun buildCatalogItem(
     strTypeSeries: String = "",
     showFullReleaseDate: Boolean = true,
     showImdbRatings: Boolean = true,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     previousCachedItem: ModernCarouselItem? = null
 ): ModernCarouselItem {
     // Carry forward the frozen URLs from the previous cache entry so that
@@ -533,7 +539,7 @@ internal fun buildCatalogItem(
             trailerApiType = item.apiType
         ),
         metaPreview = item,
-        catalogPosterRating = item.imdbRating.takeIf { showImdbRatings }
+        catalogPosterRating = item.resolvedPosterRating(posterRatingSource).takeIf { showImdbRatings }
     )
 }
 

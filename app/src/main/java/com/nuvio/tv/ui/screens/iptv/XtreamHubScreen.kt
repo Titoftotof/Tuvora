@@ -295,6 +295,7 @@ fun XtreamHubScreen(
             },
             showLabels = uiState.posterLabelsEnabled,
             showImdbRatings = uiState.showImdbRatings,
+            posterRatingSource = uiState.posterRatingSource,
             onNearEnd = { viewModel.loadMoreCategory(openCategory.id) },
             onActivate = onActivate,
             onBack = { openCategoryId = null },
@@ -672,6 +673,7 @@ private fun HubBrowseContent(
                             landscapeStyle = landscapeStyle,
                             showLabels = uiState.posterLabelsEnabled,
                             showImdbRatings = uiState.showImdbRatings,
+                            posterRatingSource = uiState.posterRatingSource,
                             placeholderShimmerOffsetState = sharedShimmerOffsetState,
                             onActivate = onActivate,
                             onViewAll = { onOpenCategory(category.id) },
@@ -704,6 +706,8 @@ private fun HubPosterRow(
     landscapeStyle: PosterCardStyle,
     showLabels: Boolean,
     showImdbRatings: Boolean = true,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     placeholderShimmerOffsetState: State<Float>,
     onActivate: (XtreamHubItem) -> Unit,
     onViewAll: () -> Unit,
@@ -841,6 +845,7 @@ private fun HubPosterRow(
                         posterCardStyle = if (isLandscape) landscapeStyle else portraitStyle,
                         showLabels = showLabels,
                         showImdbRatings = showImdbRatings,
+                        posterRatingSource = posterRatingSource,
                         placeholderShimmerOffsetState = placeholderShimmerOffsetState,
                         focusRequester = requester,
                         onClick = {
@@ -983,6 +988,8 @@ private fun HubCategoryPage(
     landscapeStyle: PosterCardStyle,
     showLabels: Boolean,
     showImdbRatings: Boolean = true,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     onNearEnd: () -> Unit,
     onActivate: (XtreamHubItem) -> Unit,
     onBack: () -> Unit,
@@ -1024,6 +1031,7 @@ private fun HubCategoryPage(
                     posterCardStyle = if (landscape) landscapeStyle else portraitStyle,
                     showLabels = showLabels,
                     showImdbRatings = showImdbRatings,
+                    posterRatingSource = posterRatingSource,
                     focusRequester = if (index == 0) firstFocus else null,
                     onClick = { onActivate(item) },
                 )
@@ -1152,7 +1160,10 @@ private fun XtreamHubItem.toMetaPreview(): MetaPreview = MetaPreview(
     poster = poster,
     posterShape = if (isLive) PosterShape.LANDSCAPE else PosterShape.POSTER,
     background = null, logo = null, description = null, releaseInfo = null,
-    imdbRating = imdbRating, genres = emptyList()
+    imdbRating = imdbRating, genres = emptyList(),
+    tmdbId = tmdbId,
+    posterImdbRating = posterImdbRating,
+    posterTmdbRating = posterTmdbRating,
 )
 
 /**

@@ -85,22 +85,60 @@ class MDBListRepository internal constructor(
         val mediaType = normalizeMediaType(meta.apiType.ifBlank { fallbackItemType })
         val ref = resolveMediaRef(meta, fallbackItemId, fallbackItemType, mediaType) ?: return null
 
-        val ratings = ratingsLoader.getRatings(ref.provider, ref.mediaType, ref.id, credential)?.let { allRatings ->
-            MDBListRatings(
-                trakt = allRatings.trakt.takeIf { settings.showTrakt },
-                imdb = allRatings.imdb.takeIf { settings.showImdb },
-                tmdb = allRatings.tmdb.takeIf { settings.showTmdb },
-                letterboxd = allRatings.letterboxd.takeIf { settings.showLetterboxd },
-                tomatoes = allRatings.tomatoes.takeIf { settings.showTomatoes },
-                audience = allRatings.audience.takeIf { settings.showAudience },
-                metacritic = allRatings.metacritic.takeIf { settings.showMetacritic },
-                mal = allRatings.mal.takeIf { settings.showMal },
-                tomatoesCertified = settings.showTomatoes && allRatings.tomatoesCertified,
-                audienceCertified = settings.showAudience && allRatings.audienceCertified
-            )
-        }?.takeUnless { it.isEmpty() } ?: return null
+        val allRatings = ratingsLoader.getRatings(ref.provider, ref.mediaType, ref.id, credential) ?: return null
+        val ratings = filterForDisplay(allRatings, settings) ?: return null
 
         return MDBListRatingsResult(ratings, hasImdbRating = ratings.imdb != null)
+    }
+
+    /**
+     * Fetches unfiltered MDBList ratings for poster score overrides whenever MDBList credentials
+     * are available, independent of Hero/Detail provider toggles.
+     */
+    suspend fun getPosterRatingsForMeta(
+        meta: Meta,
+        fallbackItemId: String,
+        fallbackItemType: String
+    ): MDBListRatings? {
+        val settings = settingsDataStore.settings.first()
+        if (!settings.enabled) return null
+        val credential = api.credential(settings.apiKey) ?: return null
+
+        val mediaType = normalizeMediaType(meta.apiType.ifBlank { fallbackItemType })
+        val ref = resolveMediaRef(meta, fallbackItemId, fallbackItemType, mediaType) ?: return null
+
+        return ratingsLoader.getRatings(ref.provider, ref.mediaType, ref.id, credential)
+            ?.takeUnless { it.isEmpty() }
+    }
+
+    suspend fun getPosterRatingsForTmdb(
+        tmdbId: Int,
+        mediaType: String
+    ): MDBListRatings? {
+        if (tmdbId <= 0) return null
+        val settings = settingsDataStore.settings.first()
+        if (!settings.enabled) return null
+        val credential = api.credential(settings.apiKey) ?: return null
+
+        val normalizedType = normalizeMediaType(mediaType)
+        return ratingsLoader.getRatings("tmdb", normalizedType, tmdbId.toString(), credential)
+            ?.takeUnless { it.isEmpty() }
+    }
+
+    fun filterForDisplay(allRatings: MDBListRatings, settings: MDBListSettings): MDBListRatings? {
+        if (!settings.hasEnabledProviders()) return null
+        return MDBListRatings(
+            trakt = allRatings.trakt.takeIf { settings.showTrakt },
+            imdb = allRatings.imdb.takeIf { settings.showImdb },
+            tmdb = allRatings.tmdb.takeIf { settings.showTmdb },
+            letterboxd = allRatings.letterboxd.takeIf { settings.showLetterboxd },
+            tomatoes = allRatings.tomatoes.takeIf { settings.showTomatoes },
+            audience = allRatings.audience.takeIf { settings.showAudience },
+            metacritic = allRatings.metacritic.takeIf { settings.showMetacritic },
+            mal = allRatings.mal.takeIf { settings.showMal },
+            tomatoesCertified = settings.showTomatoes && allRatings.tomatoesCertified,
+            audienceCertified = settings.showAudience && allRatings.audienceCertified
+        ).takeUnless { it.isEmpty() }
     }
 
     private fun MDBListSettings.hasEnabledProviders(): Boolean =

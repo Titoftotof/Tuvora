@@ -25,6 +25,9 @@ internal data class ModernHomePresentationInput(
     val showImdbRatings: Boolean,
     val detailImdbRatingsVisibility: com.nuvio.tv.domain.model.DetailImdbRatingsVisibility =
         com.nuvio.tv.domain.model.DetailImdbRatingsVisibility.SHOW_ALL,
+    val posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
+    val posterRatingRevision: Long = 0L,
     val localeTag: String
 )
 
@@ -148,6 +151,7 @@ internal fun buildModernHomePresentation(
                             cached.useLandscapePosters == input.useLandscapePosters &&
                             cached.showCatalogTypeSuffix == input.showCatalogTypeSuffix &&
                             cached.showImdbRatings == input.showImdbRatings &&
+                            cached.posterRatingSource == input.posterRatingSource &&
                             cached.localeTag == currentLocaleTag
 
                     val mappedRow = if (canReuseMappedRow) {
@@ -185,7 +189,8 @@ internal fun buildModernHomePresentation(
                                     cachedItem.source == item &&
                                     cachedItem.useLandscapePosters == input.useLandscapePosters &&
                                     cachedItem.showFullReleaseDate == input.showFullReleaseDate &&
-                                    cachedItem.showImdbRatings == input.showImdbRatings
+                                    cachedItem.showImdbRatings == input.showImdbRatings &&
+                                    cachedItem.posterRatingSource == input.posterRatingSource
                                 ) {
                                     cachedItem.carouselItem.let { cached ->
                                         val stableItemKey = row.stableItemKey(item, occurrence)
@@ -202,6 +207,7 @@ internal fun buildModernHomePresentation(
                                         strTypeSeries = strTypeSeries,
                                         showFullReleaseDate = input.showFullReleaseDate,
                                         showImdbRatings = input.showImdbRatings,
+                                        posterRatingSource = input.posterRatingSource,
                                         previousCachedItem = cachedItem?.carouselItem
                                     ).copy(key = row.stableItemKey(item, occurrence))
                                     rowItemCache[cacheKey] = CachedCarouselItem(
@@ -209,6 +215,7 @@ internal fun buildModernHomePresentation(
                                         useLandscapePosters = input.useLandscapePosters,
                                         showFullReleaseDate = input.showFullReleaseDate,
                                         showImdbRatings = input.showImdbRatings,
+                                        posterRatingSource = input.posterRatingSource,
                                         carouselItem = built
                                     )
                                     built
@@ -222,6 +229,7 @@ internal fun buildModernHomePresentation(
                         useLandscapePosters = input.useLandscapePosters,
                         showCatalogTypeSuffix = input.showCatalogTypeSuffix,
                         showImdbRatings = input.showImdbRatings,
+                        posterRatingSource = input.posterRatingSource,
                         localeTag = currentLocaleTag,
                         mappedRow = mappedRow
                     )

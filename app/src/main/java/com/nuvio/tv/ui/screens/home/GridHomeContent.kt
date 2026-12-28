@@ -783,6 +783,7 @@ fun GridHomeContent(
                             posterCardStyle = posterCardStyle,
                             showLabel = uiState.posterLabelsEnabled,
                             showRatings = uiState.homeImdbRatingsVisibility.showRatings,
+                            posterRatingSource = uiState.posterRatingSource,
                             isWatched = isCatalogItemWatched(gridItem.item),
                             onFocused = remember(itemKey, gridItem.item) {
                                 {

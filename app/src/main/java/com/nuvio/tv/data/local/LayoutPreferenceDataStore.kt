@@ -30,6 +30,7 @@ import com.nuvio.tv.domain.model.EpisodeOptionsOverlayStyle
 import com.nuvio.tv.domain.model.FocusedPosterTrailerPlaybackTarget
 import com.nuvio.tv.domain.model.DetailImdbRatingsVisibility
 import com.nuvio.tv.domain.model.HomeLayout
+import com.nuvio.tv.domain.model.PosterRatingSource
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.IptvSidebarMode
 import com.nuvio.tv.domain.model.SidebarDestination
@@ -115,6 +116,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val episodeOptionsOverlayStyleKey = stringPreferencesKey("episode_options_overlay_style")
     private val homeImdbRatingsVisibilityKey = stringPreferencesKey("home_imdb_ratings_visibility")
     private val detailImdbRatingsVisibilityKey = stringPreferencesKey("detail_imdb_ratings_visibility")
+    private val posterRatingSourceKey = stringPreferencesKey("poster_rating_source")
     private val useEpisodeThumbnailsInCwKey = booleanPreferencesKey("use_episode_thumbnails_in_cw")
     private val continueWatchingEnabledKey = booleanPreferencesKey("continue_watching_enabled")
     private val continueWatchingCardStyleKey = stringPreferencesKey("continue_watching_card_style")
@@ -402,6 +404,12 @@ class LayoutPreferenceDataStore @Inject constructor(
         runCatching { DetailImdbRatingsVisibility.valueOf(stored) }
             .getOrDefault(DetailImdbRatingsVisibility.SHOW_ALL)
             .asEpisodeVisibility()
+    }
+
+    val posterRatingSource: Flow<PosterRatingSource> = profileFlow { prefs ->
+        val stored = prefs[posterRatingSourceKey] ?: PosterRatingSource.CATALOG.name
+        runCatching { PosterRatingSource.valueOf(stored) }
+            .getOrDefault(PosterRatingSource.CATALOG)
     }
 
     val useEpisodeThumbnailsInCw: Flow<Boolean> = profileFlow { prefs ->
@@ -832,6 +840,12 @@ class LayoutPreferenceDataStore @Inject constructor(
     suspend fun setDetailImdbRatingsVisibility(visibility: DetailImdbRatingsVisibility) {
         store().edit { prefs ->
             prefs[detailImdbRatingsVisibilityKey] = visibility.asEpisodeVisibility().name
+        }
+    }
+
+    suspend fun setPosterRatingSource(source: PosterRatingSource) {
+        store().edit { prefs ->
+            prefs[posterRatingSourceKey] = source.name
         }
     }
 

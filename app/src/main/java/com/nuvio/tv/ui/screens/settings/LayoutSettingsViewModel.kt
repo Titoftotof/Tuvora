@@ -30,6 +30,7 @@ import com.nuvio.tv.domain.model.FocusedPosterTrailerPlaybackTarget
 import com.nuvio.tv.domain.model.HomeLayout
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.IptvSidebarMode
+import com.nuvio.tv.domain.model.PosterRatingSource
 import com.nuvio.tv.domain.model.SidebarDestination
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
@@ -80,6 +81,7 @@ data class LayoutSettingsUiState(
     val episodeOptionsOverlayStyle: EpisodeOptionsOverlayStyle = EpisodeOptionsOverlayStyle.BLUR,
     val homeImdbRatingsVisibility: HomeImdbRatingsVisibility = HomeImdbRatingsVisibility.SHOW_ALL,
     val detailImdbRatingsVisibility: DetailImdbRatingsVisibility = DetailImdbRatingsVisibility.SHOW_ALL,
+    val posterRatingSource: PosterRatingSource = PosterRatingSource.CATALOG,
     val blurContinueWatchingNextUp: Boolean = false,
     val useEpisodeThumbnailsInCw: Boolean = true,
     val detailPageTrailerButtonEnabled: Boolean = true,
@@ -151,6 +153,7 @@ sealed class LayoutSettingsEvent {
     data class SetEpisodeOptionsOverlayStyle(val style: EpisodeOptionsOverlayStyle) : LayoutSettingsEvent()
     data class SetHomeImdbRatingsVisibility(val visibility: HomeImdbRatingsVisibility) : LayoutSettingsEvent()
     data class SetDetailImdbRatingsVisibility(val visibility: DetailImdbRatingsVisibility) : LayoutSettingsEvent()
+    data class SetPosterRatingSource(val source: PosterRatingSource) : LayoutSettingsEvent()
     data class SetBlurContinueWatchingNextUp(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetUseEpisodeThumbnailsInCw(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetDetailPageTrailerButtonEnabled(val enabled: Boolean) : LayoutSettingsEvent()
@@ -379,6 +382,11 @@ class LayoutSettingsViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            layoutPreferenceDataStore.posterRatingSource.distinctUntilChanged().collectLatest { source ->
+                updateUiStateIfChanged { it.copy(posterRatingSource = source) }
+            }
+        }
+        viewModelScope.launch {
             layoutPreferenceDataStore.blurContinueWatchingNextUp.distinctUntilChanged().collectLatest { enabled ->
                 updateUiStateIfChanged { it.copy(blurContinueWatchingNextUp = enabled) }
             }
@@ -515,6 +523,7 @@ class LayoutSettingsViewModel @Inject constructor(
             is LayoutSettingsEvent.SetEpisodeOptionsOverlayStyle -> setEpisodeOptionsOverlayStyle(event.style)
             is LayoutSettingsEvent.SetHomeImdbRatingsVisibility -> setHomeImdbRatingsVisibility(event.visibility)
             is LayoutSettingsEvent.SetDetailImdbRatingsVisibility -> setDetailImdbRatingsVisibility(event.visibility)
+            is LayoutSettingsEvent.SetPosterRatingSource -> setPosterRatingSource(event.source)
             is LayoutSettingsEvent.SetBlurContinueWatchingNextUp -> setBlurContinueWatchingNextUp(event.enabled)
             is LayoutSettingsEvent.SetUseEpisodeThumbnailsInCw -> setUseEpisodeThumbnailsInCw(event.enabled)
             is LayoutSettingsEvent.SetDetailPageTrailerButtonEnabled -> setDetailPageTrailerButtonEnabled(event.enabled)
@@ -909,6 +918,13 @@ class LayoutSettingsViewModel @Inject constructor(
         if (_uiState.value.detailImdbRatingsVisibility == visibility) return
         viewModelScope.launch {
             layoutPreferenceDataStore.setDetailImdbRatingsVisibility(visibility)
+        }
+    }
+
+    private fun setPosterRatingSource(source: PosterRatingSource) {
+        if (_uiState.value.posterRatingSource == source) return
+        viewModelScope.launch {
+            layoutPreferenceDataStore.setPosterRatingSource(source)
         }
     }
 

@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.home
 
 import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.domain.model.HomeLayout
+import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
 import kotlinx.coroutines.CancellationException
@@ -15,6 +17,7 @@ private const val ROW_FOCUS_DEBOUNCE_MS = 250L
 
 internal fun HomeViewModel.onFocusedRowChangedForMdbBatch(rowKey: String?) {
     if (rowKey == null) return
+    lastFocusedMdbBatchRowKey = rowKey
     if (!isMdbBatchPrefetchEnabled()) return
 
     val isFirst = !mdbBatchHasFired
@@ -31,9 +34,39 @@ internal fun HomeViewModel.onCatalogRowItemsChanged(rowKey: String) {
 
     viewModelScope.launch(Dispatchers.IO) {
         val row = readCatalogRow(rowKey) ?: return@launch
-        val newItems = row.items.filter { it.mdbListRatings == null && it.id !in mdbBatchNegativeIds }
+        val newItems = row.items.filter { needsMdbBatchFetch(it) }
         if (newItems.isEmpty()) return@launch
         batchFetchRatingsForItems(newItems)
+    }
+}
+
+internal fun HomeViewModel.prefetchPosterRatingsForLoadedRows() {
+    if (!isMdbBatchPrefetchEnabled()) return
+
+    val state = _uiState.value
+    if (state.homeLayout == HomeLayout.MODERN) {
+        val focusedRow = lastFocusedMdbBatchRowKey
+            ?: _modernHomePresentation.value.rows.list
+                .firstOrNull {
+                    it.key != MODERN_CONTINUE_WATCHING_ROW_KEY &&
+                        it.key != MODERN_UPCOMING_ROW_KEY
+                }?.key
+        if (focusedRow != null) {
+            onFocusedRowChangedForMdbBatch(focusedRow)
+            return
+        }
+    }
+
+    val itemsToFetch = state.catalogRows
+        .asSequence()
+        .flatMap { it.items.asSequence() }
+        .filter { needsMdbBatchFetch(it) }
+        .distinctBy { it.id }
+        .toList()
+    if (itemsToFetch.isEmpty()) return
+
+    viewModelScope.launch(Dispatchers.IO) {
+        batchFetchRatingsForItems(itemsToFetch)
     }
 }
 
@@ -58,14 +91,15 @@ private suspend fun HomeViewModel.batchFetchRatingsForRowAndNext(focusedRowKey: 
     }
 
     val itemsToFetch = mutableListOf<MetaPreview>()
+    val seenIds = HashSet<String>()
     for (rk in targetRowKeys) {
         val carouselRow = allRows.firstOrNull { it.key == rk } ?: continue
         for (carouselItem in carouselRow.items.list) {
             val meta = carouselItem.metaPreview ?: continue
-            if (meta.id in mdbBatchNegativeIds) continue
-            val current = findCatalogItemById(meta.id)
-            if (current?.mdbListRatings != null) continue
-            itemsToFetch.add(current ?: meta)
+            if (!seenIds.add(meta.id)) continue
+            val current = findCatalogItemById(meta.id) ?: meta
+            if (!needsMdbBatchFetch(current)) continue
+            itemsToFetch.add(current)
         }
     }
 
@@ -77,34 +111,55 @@ private suspend fun HomeViewModel.batchFetchRatingsForItems(items: List<MetaPrev
     if (items.isEmpty()) return
 
     try {
-        coroutineScope {
+        val fetched: List<Pair<String, MDBListRatings?>> = coroutineScope {
             items.map { item ->
                 async(Dispatchers.IO) {
-                    try {
-                        val result = mdbListRepository.getRatingsForMeta(
+                    val result = try {
+                        mdbListRepository.getPosterRatingsForMeta(
                             meta = item.toMdbMeta(),
                             fallbackItemId = item.id,
                             fallbackItemType = item.apiType
                         )
-                        if (result != null) {
-                            updateCatalogItemMdbListRatings(item.id, result.ratings)
-                        } else {
-                            mdbBatchNegativeIds.add(item.id)
-                        }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) { }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    item.id to result
                 }
             }.awaitAll()
+        }
+
+        val resolved = LinkedHashMap<String, MDBListRatings>(fetched.size)
+        for ((itemId, ratings) in fetched) {
+            if (ratings != null) {
+                resolved[itemId] = ratings
+            } else {
+                mdbBatchNegativeIds.add(itemId)
+            }
+        }
+        if (resolved.isNotEmpty()) {
+            applyBatchCatalogItemMdbListRatings(resolved)
         }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) { }
 }
 
-private fun HomeViewModel.isMdbBatchPrefetchEnabled(): Boolean {
+internal fun HomeViewModel.isMdbBatchPrefetchEnabled(): Boolean {
     val settings = currentMdbListSettings
-    return mdbListRepository.isAvailable(settings) && settings.showOnHero
+    if (!mdbListRepository.isAvailable(settings)) return false
+    return settings.showOnHero ||
+        (currentPosterRatingSource.requiresMdbListLookup && _uiState.value.homeImdbRatingsVisibility.showRatings)
+}
+
+private fun HomeViewModel.needsMdbBatchFetch(item: MetaPreview): Boolean {
+    if (item.id in mdbBatchNegativeIds) return false
+    val needsHero = currentMdbListSettings.showOnHero && item.mdbListRatings == null
+    val needsPoster = currentPosterRatingSource.requiresMdbListLookup &&
+        _uiState.value.homeImdbRatingsVisibility.showRatings &&
+        !item.hasResolvedPosterSourceRatings()
+    return needsHero || needsPoster
 }
 
 private fun MetaPreview.toMdbMeta(): Meta = Meta(

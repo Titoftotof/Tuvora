@@ -279,6 +279,9 @@ class HomeViewModel @Inject constructor(
     internal val mdbBatchNegativeIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal var mdbBatchRowFocusJob: Job? = null
     @Volatile internal var mdbBatchHasFired: Boolean = false
+    @Volatile internal var lastFocusedMdbBatchRowKey: String? = null
+    @Volatile internal var currentPosterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG
     internal val cwMetaCache: MutableMap<String, CwMetaSummary?> = createLruMap(MAX_CW_CACHE_SIZE)
     internal val cwMetaNegativeCacheTimestamps: MutableMap<String, Long> = createLruMap(MAX_CW_CACHE_SIZE)
     /** Ultra-light cache for badge evaluation: contentId → set of aired (season, episode) pairs. */
@@ -630,6 +633,9 @@ class HomeViewModel @Inject constructor(
                             mdbListShowOnHero = settings.enabled && settings.showOnHero,
                             mdbListRatingOrder = settings.enabledRatingOrder()
                         )
+                    }
+                    if (isMdbBatchPrefetchEnabled()) {
+                        prefetchPosterRatingsForLoadedRows()
                     }
                 }
         }

@@ -793,6 +793,7 @@ private fun TiviMateVodBrowserContent(
                                     item = item,
                                     showLabel = uiState.posterLabelsEnabled,
                                     showRating = uiState.showImdbRatings,
+                                    posterRatingSource = uiState.posterRatingSource,
                                     focusRequester = when {
                                         index == 0 -> firstGridItemFocus
                                         item.cardId == returnCardId -> returnCardFocus
@@ -1839,6 +1840,8 @@ private fun TiviMateVodPosterCard(
     item: XtreamHubItem,
     showLabel: Boolean,
     showRating: Boolean,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     focusRequester: FocusRequester?,
     upFocusRequester: FocusRequester?,
     isFirstColumn: Boolean,
@@ -1980,7 +1983,7 @@ private fun TiviMateVodPosterCard(
                     )
                 }
             }
-            val rating = item.imdbRating?.takeIf { showRating && it > 0f }
+            val rating = item.resolvedPosterRating(posterRatingSource)?.takeIf { showRating && it > 0f }
             if (rating != null) {
                 Box(
                     modifier = Modifier

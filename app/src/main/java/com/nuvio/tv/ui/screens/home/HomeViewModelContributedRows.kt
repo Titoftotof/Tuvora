@@ -50,6 +50,7 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
     val newKeys = catalogRows.map { it.legacyKeyForHome() }.toSet()
     val enrichedById = _enrichedPreviews.value
     var changed = false
+    val updatedRowKeys = mutableListOf<String>()
     synchronized(catalogStateLock) {
         val stale = catalogsMap.keys.filter { ContributedRows.isContributedHomeKey(it) && it !in newKeys }
         stale.forEach { key -> removeCatalogRowLocked(key); truncatedRowCache.remove(key); changed = true }
@@ -60,6 +61,7 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
             if (existing != mergedRow) {
                 replaceCatalogRow(key, mergedRow)
                 truncatedRowCache.remove(key)
+                updatedRowKeys += key
                 changed = true
             }
         }
@@ -69,7 +71,10 @@ internal suspend fun HomeViewModel.refreshContributedRowsPipeline(force: Boolean
     rebuildCatalogOrder(addonsCache)
     val afterOrder = synchronized(catalogStateLock) { catalogOrder.toList() }
     if (beforeOrder != afterOrder) changed = true
-    if (changed) scheduleUpdateCatalogRows()
+    if (changed) {
+        scheduleUpdateCatalogRows()
+        updatedRowKeys.forEach { onCatalogRowItemsChanged(it) }
+    }
 }
 
 internal fun mergeContributedRowPreservingEnrichment(
@@ -93,7 +98,7 @@ internal fun mergeContributedRowPreservingEnrichment(
                 logo = newItem.logo ?: prev.logo,
                 description = prev.description?.takeIf { it.isNotBlank() } ?: newItem.description,
                 releaseInfo = newItem.releaseInfo ?: prev.releaseInfo,
-                imdbRating = prev.mdbListRatings?.imdb?.toFloat() ?: prev.imdbRating ?: newItem.imdbRating,
+                imdbRating = newItem.imdbRating ?: prev.imdbRating,
                 genres = if (newItem.genres.isNotEmpty()) newItem.genres else prev.genres,
                 runtime = newItem.runtime ?: prev.runtime,
                 status = newItem.status ?: prev.status,
@@ -106,6 +111,8 @@ internal fun mergeContributedRowPreservingEnrichment(
                 trailerYtIds = if (newItem.trailerYtIds.isNotEmpty()) newItem.trailerYtIds else prev.trailerYtIds,
                 mdbListRatings = newItem.mdbListRatings ?: prev.mdbListRatings,
                 mdbListRatingOrder = if (newItem.mdbListRatingOrder.isNotEmpty()) newItem.mdbListRatingOrder else prev.mdbListRatingOrder,
+                posterImdbRating = newItem.posterImdbRating ?: prev.posterImdbRating,
+                posterTmdbRating = newItem.posterTmdbRating ?: prev.posterTmdbRating,
             )
             if (merged != newItem) anyMerged = true
             merged

@@ -1079,6 +1079,14 @@
     <string name="layout_overall_ratings">Overall Ratings</string>
     <string name="layout_overall_ratings_sub_on">Standard and TMDB ratings are shown.</string>
     <string name="layout_overall_ratings_sub_off">Standard and TMDB ratings are Hidden. MDBList provider settings take priority on detail pages.</string>
+    <string name="layout_poster_rating_source">Poster Rating Source</string>
+    <string name="layout_poster_rating_source_sub">Choose which score appears on Home and IPTV movie/series posters.</string>
+    <string name="layout_poster_rating_source_catalog">Catalog</string>
+    <string name="layout_poster_rating_source_catalog_desc">Use the original score from each catalog (IPTV panel, TMDB, addon).</string>
+    <string name="layout_poster_rating_source_imdb">IMDb</string>
+    <string name="layout_poster_rating_source_imdb_desc">Show IMDb ratings via MDBList (falls back to catalog score if unavailable).</string>
+    <string name="layout_poster_rating_source_tmdb">TMDB</string>
+    <string name="layout_poster_rating_source_tmdb_desc">Show TMDB ratings via MDBList (falls back to catalog score if unavailable).</string>
     <string name="layout_episode_ratings">Episode Ratings</string>
     <string name="layout_episode_ratings_sub">Choose which episode ratings are visible.</string>
     <string name="layout_ratings_show">Show</string>

@@ -78,6 +78,8 @@ fun GridContentCard(
     depthSurface: CardDepthSurface = CardDepthSurface.POSTERS,
     showReleaseInfo: Boolean = false,
     showRatings: Boolean = true,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     onLongPress: (() -> Unit)? = null,
     onFocused: () -> Unit = {}
 ) {
@@ -349,7 +351,7 @@ fun GridContentCard(
 
                 if (showRatings && item.poster?.startsWith("placeholder://") != true) {
                     CatalogPosterRatingBadge(
-                        rating = item.imdbRating,
+                        rating = item.resolvedPosterRating(posterRatingSource),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)

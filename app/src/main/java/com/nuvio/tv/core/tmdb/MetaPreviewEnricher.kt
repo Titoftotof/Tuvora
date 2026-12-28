@@ -90,7 +90,11 @@ class MetaPreviewEnricher @Inject constructor(
             enriched = enriched.copy(
                 mdbListRatings = mdbResult.ratings,
                 mdbListRatingOrder = mdbSettings.ratingOrder,
-                imdbRating = mdbResult.ratings.imdb?.toFloat() ?: enriched.imdbRating
+                imdbRating = mdbResult.ratings.imdb?.toFloat() ?: enriched.imdbRating,
+                posterImdbRating = com.nuvio.tv.domain.model.PosterRatingSource.normalizeImdbScore(mdbResult.ratings.imdb)
+                    ?: enriched.posterImdbRating,
+                posterTmdbRating = com.nuvio.tv.domain.model.PosterRatingSource.normalizeTmdbScore(mdbResult.ratings.tmdb)
+                    ?: enriched.posterTmdbRating
             )
         }
 

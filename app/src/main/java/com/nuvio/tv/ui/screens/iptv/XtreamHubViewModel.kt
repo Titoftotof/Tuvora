@@ -34,6 +34,7 @@ import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.MDBListSettings
+import com.nuvio.tv.domain.model.PosterRatingSource
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.repository.LibraryRepository
 import com.nuvio.tv.domain.repository.MetaRepository
@@ -42,6 +43,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -81,7 +85,20 @@ data class XtreamHubItem(
     val imdbRating: Float? = null,
     val year: Int? = null,
     val addedAt: Long? = null,
-)
+    val tmdbId: Int? = null,
+    val posterImdbRating: Float? = null,
+    val posterTmdbRating: Float? = null,
+) {
+    fun resolvedPosterRating(source: PosterRatingSource): Float? =
+        source.resolveRating(
+            catalogRating = imdbRating,
+            posterImdbRating = posterImdbRating,
+            posterTmdbRating = posterTmdbRating,
+        )
+
+    fun hasResolvedPosterSourceRatings(): Boolean =
+        posterImdbRating != null || posterTmdbRating != null
+}
 
 /**
  * Home-screen-parity hero metadata for the currently focused VOD movie or series.
@@ -137,6 +154,8 @@ data class XtreamHubUiState(
     val posterLabelsEnabled: Boolean = true,
     /** Mirrors the Home "overall ratings" toggle so the hub hides poster scores with it. */
     val showImdbRatings: Boolean = true,
+    /** Mirrors the Home "poster rating source" setting (Catalog / IMDb / TMDB). */
+    val posterRatingSource: PosterRatingSource = PosterRatingSource.CATALOG,
     /** Active sort order for Movies & Series grids (default: newest added in playlist). */
     val vodSortOrder: VodSortOrder = VodSortOrder.RECENTLY_ADDED,
     /** Active in-section search query for IPTV Movies & Series (blank = no search). */
@@ -291,6 +310,11 @@ class XtreamHubViewModel @Inject constructor(
     @Volatile
     private var currentMdbListSettings: MDBListSettings = MDBListSettings()
     @Volatile
+    private var currentPosterRatingSource: PosterRatingSource = PosterRatingSource.CATALOG
+    private val posterRatingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Float?, Float?>>()
+    private val posterRatingNegativeKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val posterRatingInFlightKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile
     private var focusedHeroCardId: String? = null
     private var focusedHeroJob: Job? = null
     private var vodSearchJob: Job? = null
@@ -305,11 +329,15 @@ class XtreamHubViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { settings ->
                     currentMdbListSettings = settings
+                    posterRatingNegativeKeys.clear()
                     _uiState.update {
                         it.copy(
                             mdbListShowOnHero = settings.enabled && settings.showOnHero,
                             mdbListRatingOrder = settings.enabledRatingOrder(),
                         )
+                    }
+                    if (shouldFetchPosterRatings()) {
+                        enqueuePosterRatingsForVisibleState()
                     }
                 }
         }
@@ -353,7 +381,24 @@ class XtreamHubViewModel @Inject constructor(
             layoutPreferenceDataStore.homeImdbRatingsVisibility
                 .map { it.showRatings }
                 .distinctUntilChanged()
-                .collect { show -> _uiState.update { it.copy(showImdbRatings = show) } }
+                .collect { show ->
+                    _uiState.update { it.copy(showImdbRatings = show) }
+                    if (show && shouldFetchPosterRatings()) {
+                        enqueuePosterRatingsForVisibleState()
+                    }
+                }
+        }
+        viewModelScope.launch {
+            layoutPreferenceDataStore.posterRatingSource
+                .distinctUntilChanged()
+                .collect { source ->
+                    currentPosterRatingSource = source
+                    _uiState.update { it.copy(posterRatingSource = source) }
+                    if (shouldFetchPosterRatings()) {
+                        posterRatingNegativeKeys.clear()
+                        enqueuePosterRatingsForVisibleState()
+                    }
+                }
         }
         viewModelScope.launch {
             // Lazily enriched posters (PosterEnricher) patch loaded rows in place — the DB row
@@ -608,12 +653,14 @@ class XtreamHubViewModel @Inject constructor(
             if (catalogEpoch(acc.id) != epoch || !isCurrent(acc.id, section)) return@launch
             val found = outcome.valueOrNull()
             if (found != null) {
+                val hydrated = applyCachedPosterRatings(found)
                 _uiState.update {
                     it.copy(
-                        vodSearchResults = found,
-                        vodSearchLoad = if (found.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
+                        vodSearchResults = hydrated,
+                        vodSearchLoad = if (hydrated.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded,
                     )
                 }
+                enqueuePosterRatingsForItems(hydrated)
             } else {
                 _uiState.update {
                     it.copy(
@@ -672,7 +719,7 @@ class XtreamHubViewModel @Inject constructor(
                             )
                             XtreamHubItem(
                                 id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                                imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                                imdbRating = r.rating, year = r.year, addedAt = r.addedAt, tmdbId = r.tmdb,
                             )
                         } else {
                             val id = XtreamItemRegistry.seriesId(acc.id, r.sid)
@@ -685,7 +732,7 @@ class XtreamHubViewModel @Inject constructor(
                             )
                             XtreamHubItem(
                                 id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                                detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                                detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt, tmdbId = r.tmdb,
                             )
                         }
                     }
@@ -709,7 +756,7 @@ class XtreamHubViewModel @Inject constructor(
                             )
                             XtreamHubItem(
                                 id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
-                                imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                                imdbRating = rating, year = m.year, addedAt = m.addedAt, tmdbId = m.tmdb,
                             )
                         }
                 } else {
@@ -733,7 +780,7 @@ class XtreamHubViewModel @Inject constructor(
                             )
                             XtreamHubItem(
                                 id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
-                                detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                                detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt, tmdbId = s.tmdb,
                             )
                         }
                 }
@@ -1103,7 +1150,9 @@ class XtreamHubViewModel @Inject constructor(
         // The cache keeps the UNFILTERED list; category selections filter at display time.
         categoriesCache[catKey]?.let { cached ->
             val visible = cached.filter { acc.allowsCategory(section.typeKey, it.id, it.name) }
-            val items = visible.mapNotNull { c -> itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to it } }.toMap()
+            val items = visible.mapNotNull { c ->
+                itemsCache[itemsCacheKey(acc.id, section, sortOrder, c.id)]?.let { c.id to applyCachedPosterRatings(it) }
+            }.toMap()
             val hasMore = items.keys.associateWith { catId -> hasMoreCache[itemsCacheKey(acc.id, section, sortOrder, catId)] == true }
             val totalCounts = cachedTotalCounts(acc.id, section, visible.map { it.id })
             _uiState.update {
@@ -1112,6 +1161,9 @@ class XtreamHubViewModel @Inject constructor(
                     rowLoads = items.mapValues { (_, list) -> if (list.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded },
                     categoriesLoad = if (visible.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded, error = null,
                 )
+            }
+            if (items.isNotEmpty()) {
+                enqueuePosterRatingsForItems(items.values.flatten())
             }
             return
         }
@@ -1214,17 +1266,20 @@ class XtreamHubViewModel @Inject constructor(
         val key = itemsCacheKey(acc.id, section, sortOrder, categoryId)
         // Cache hit: restore items instantly without a network round-trip.
         itemsCache[key]?.let { cached ->
+            val hydrated = applyCachedPosterRatings(cached)
+            if (hydrated !== cached) itemsCache[key] = hydrated
             if (categoryId !in _uiState.value.itemsByCategory) {
                 val cachedTotal = totalCountCache[totalCountCacheKey(acc.id, section, categoryId)]
                 _uiState.update {
                     it.copy(
-                        itemsByCategory = it.itemsByCategory + (categoryId to cached),
+                        itemsByCategory = it.itemsByCategory + (categoryId to hydrated),
                         hasMoreByCategory = it.hasMoreByCategory + (categoryId to (hasMoreCache[key] == true)),
                         totalCountByCategory = cachedTotal?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
-                        rowLoads = it.rowLoads + (categoryId to if (cached.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded),
+                        rowLoads = it.rowLoads + (categoryId to if (hydrated.isEmpty()) LoadStatus.Empty else LoadStatus.Loaded),
                     )
                 }
             }
+            enqueuePosterRatingsForItems(hydrated)
             return
         }
         // A failed row is re-asked only by its Retry or a landed catalog — composing it again (a scroll, a
@@ -1286,7 +1341,7 @@ class XtreamHubViewModel @Inject constructor(
                 // a window that adds nothing new ends paging.
                 if (catalogEpoch(acc.id) != epoch) return@launch
                 val seen = existing.mapTo(HashSet(existing.size)) { it.cardId }
-                val fresh = window.items.filter { it.cardId !in seen }
+                val fresh = applyCachedPosterRatings(window.items.filter { it.cardId !in seen })
                 val merged = existing + fresh
                 itemsCache[key] = merged
                 val stillMore = window.hasMore && fresh.isNotEmpty()
@@ -1304,6 +1359,7 @@ class XtreamHubViewModel @Inject constructor(
                             totalCountByCategory = resolvedTotal?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
                         )
                     }
+                    enqueuePosterRatingsForItems(fresh)
                 }
             } finally {
                 if (catalogEpoch(acc.id) == epoch) inFlightCategories.remove(key)
@@ -1366,7 +1422,7 @@ class XtreamHubViewModel @Inject constructor(
                     )
                     XtreamHubItem(
                         id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                        imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                        imdbRating = r.rating, year = r.year, addedAt = r.addedAt, tmdbId = r.tmdb,
                     )
                 }
                 XtreamSection.SERIES -> {
@@ -1380,7 +1436,7 @@ class XtreamHubViewModel @Inject constructor(
                     )
                     XtreamHubItem(
                         id, r.name, r.poster, isLive = false, contentId = id, streamUrl = null,
-                        detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt,
+                        detailType = "series", imdbRating = r.rating, year = r.year, addedAt = r.addedAt, tmdbId = r.tmdb,
                     )
                 }
             }
@@ -1590,7 +1646,8 @@ class XtreamHubViewModel @Inject constructor(
             }
             return
         }
-        val (items, hasMore, totalCount) = window
+        val (rawItems, hasMore, totalCount) = window
+        val items = applyCachedPosterRatings(rawItems)
         itemsCache[key] = items
         hasMoreCache[key] = hasMore
         if (totalCount != null) {
@@ -1607,6 +1664,9 @@ class XtreamHubViewModel @Inject constructor(
                     totalCountByCategory = totalCount?.let { count -> it.totalCountByCategory + (categoryId to count) } ?: it.totalCountByCategory,
                     rowLoads = it.rowLoads + (categoryId to outcome.status),
                 )
+            }
+            if (!prefetch) {
+                enqueuePosterRatingsForItems(items)
             }
         }
     }
@@ -1668,7 +1728,7 @@ class XtreamHubViewModel @Inject constructor(
                     )
                     XtreamHubItem(
                         id, m.name, m.poster, isLive = false, contentId = id, streamUrl = null,
-                        imdbRating = rating, year = m.year, addedAt = m.addedAt,
+                        imdbRating = rating, year = m.year, addedAt = m.addedAt, tmdbId = m.tmdb,
                     )
                 }
             }
@@ -1706,7 +1766,7 @@ class XtreamHubViewModel @Inject constructor(
                     )
                     XtreamHubItem(
                         id, s.name, s.poster, isLive = false, contentId = id, streamUrl = null,
-                        detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt,
+                        detailType = "series", imdbRating = rating, year = s.year, addedAt = s.addedAt, tmdbId = s.tmdb,
                     )
                 }
             }
@@ -1775,6 +1835,149 @@ class XtreamHubViewModel @Inject constructor(
 
     private fun LiveChannelRef.toHubItem(): XtreamHubItem =
         XtreamHubItem(id, name, logo, isLive = true, contentId = id, streamUrl = streamUrl)
+
+    private fun shouldFetchPosterRatings(): Boolean =
+        currentPosterRatingSource.requiresMdbListLookup &&
+            _uiState.value.showImdbRatings &&
+            mdbListRepository.isAvailable(currentMdbListSettings)
+
+    private fun posterRatingCacheKey(item: XtreamHubItem): String? {
+        if (item.isLive) return null
+        val tmdb = item.tmdbId?.takeIf { it > 0 } ?: return null
+        val type = if (item.detailType.equals("series", ignoreCase = true)) "show" else "movie"
+        return "$type:$tmdb"
+    }
+
+    private fun applyCachedPosterRatings(items: List<XtreamHubItem>): List<XtreamHubItem> {
+        if (items.isEmpty() || posterRatingCache.isEmpty()) return items
+        var changed = false
+        val updated = items.map { item ->
+            val key = posterRatingCacheKey(item) ?: return@map item
+            val cached = posterRatingCache[key] ?: return@map item
+            val nextImdb = cached.first ?: item.posterImdbRating
+            val nextTmdb = cached.second ?: item.posterTmdbRating
+            if (nextImdb != item.posterImdbRating || nextTmdb != item.posterTmdbRating) {
+                changed = true
+                item.copy(posterImdbRating = nextImdb, posterTmdbRating = nextTmdb)
+            } else {
+                item
+            }
+        }
+        return if (changed) updated else items
+    }
+
+    private fun enqueuePosterRatingsForVisibleState() {
+        val state = _uiState.value
+        val items = buildList {
+            state.itemsByCategory.values.forEach { addAll(it) }
+            addAll(state.vodSearchResults)
+        }
+        if (items.isNotEmpty()) {
+            enqueuePosterRatingsForItems(items)
+        }
+    }
+
+    private fun enqueuePosterRatingsForItems(items: List<XtreamHubItem>) {
+        if (items.isEmpty() || !shouldFetchPosterRatings()) return
+
+        data class Lookup(val key: String, val tmdbId: Int, val detailType: String)
+        val lookups = mutableListOf<Lookup>()
+        val seenKeys = HashSet<String>()
+        for (item in items) {
+            if (item.hasResolvedPosterSourceRatings()) continue
+            val key = posterRatingCacheKey(item) ?: continue
+            if (!seenKeys.add(key)) continue
+            if (posterRatingCache.containsKey(key) || key in posterRatingNegativeKeys) continue
+            if (!posterRatingInFlightKeys.add(key)) continue
+            lookups += Lookup(key, requireNotNull(item.tmdbId), item.detailType)
+        }
+        if (lookups.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val results: List<Pair<String, Pair<Float?, Float?>?>> = coroutineScope {
+                    lookups.map { lookup ->
+                        async(Dispatchers.IO) {
+                            val ratings = try {
+                                mdbListRepository.getPosterRatingsForTmdb(lookup.tmdbId, lookup.detailType)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val pair = ratings?.let {
+                                val imdb = PosterRatingSource.normalizeImdbScore(it.imdb)
+                                val tmdb = PosterRatingSource.normalizeTmdbScore(it.tmdb)
+                                if (imdb != null || tmdb != null) imdb to tmdb else null
+                            }
+                            lookup.key to pair
+                        }
+                    }.awaitAll()
+                }
+
+                val resolved = HashMap<String, Pair<Float?, Float?>>()
+                for ((key, pair) in results) {
+                    if (pair != null) {
+                        posterRatingCache[key] = pair
+                        resolved[key] = pair
+                    } else {
+                        posterRatingNegativeKeys.add(key)
+                    }
+                }
+                if (resolved.isNotEmpty()) {
+                    applyPosterRatingsBatch(resolved)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            } finally {
+                lookups.forEach { posterRatingInFlightKeys.remove(it.key) }
+            }
+        }
+    }
+
+    private fun applyPosterRatingsBatch(resolved: Map<String, Pair<Float?, Float?>>) {
+        fun patchList(list: List<XtreamHubItem>): List<XtreamHubItem> {
+            var changed = false
+            val patched = list.map { item ->
+                val key = posterRatingCacheKey(item) ?: return@map item
+                val pair = resolved[key] ?: return@map item
+                val nextImdb = pair.first ?: item.posterImdbRating
+                val nextTmdb = pair.second ?: item.posterTmdbRating
+                if (nextImdb != item.posterImdbRating || nextTmdb != item.posterTmdbRating) {
+                    changed = true
+                    item.copy(posterImdbRating = nextImdb, posterTmdbRating = nextTmdb)
+                } else {
+                    item
+                }
+            }
+            return if (changed) patched else list
+        }
+
+        for (entry in itemsCache.entries) {
+            val patched = patchList(entry.value)
+            if (patched !== entry.value) entry.setValue(patched)
+        }
+
+        _uiState.update { state ->
+            var changed = false
+            val updatedCategories = state.itemsByCategory.mapValues { (_, list) ->
+                val patched = patchList(list)
+                if (patched !== list) changed = true
+                patched
+            }
+            val updatedSearch = patchList(state.vodSearchResults)
+            if (updatedSearch !== state.vodSearchResults) changed = true
+            if (changed) {
+                state.copy(
+                    itemsByCategory = updatedCategories,
+                    vodSearchResults = updatedSearch,
+                )
+            } else {
+                state
+            }
+        }
+    }
 
     /** Bundle for the single combined layout-preference collector. */
     private data class CardPrefs(

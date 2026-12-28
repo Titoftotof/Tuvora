@@ -37,7 +37,9 @@ data class MetaPreview(
     val sourceAddonBaseUrl: String? = null,
     val mdbListRatings: MDBListRatings? = null,
     val mdbListRatingOrder: List<String> = MDBListSettings.DEFAULT_RATING_ORDER,
-    val tmdbId: Int? = null
+    val tmdbId: Int? = null,
+    val posterImdbRating: Float? = null,
+    val posterTmdbRating: Float? = null
 ) {
     val apiType: String
         get() = type.toApiString(rawType)
@@ -46,4 +48,14 @@ data class MetaPreview(
         get() = background?.takeIf { it.isNotBlank() }
             ?: landscapePoster?.takeIf { it.isNotBlank() }
             ?: poster.takeUnless { com.nuvio.tv.core.iptv.XtreamItemRegistry.parseId(id)?.kind == "vod" }
+
+    fun resolvedPosterRating(source: PosterRatingSource): Float? =
+        source.resolveRating(
+            catalogRating = imdbRating,
+            posterImdbRating = posterImdbRating,
+            posterTmdbRating = posterTmdbRating
+        )
+
+    fun hasResolvedPosterSourceRatings(): Boolean =
+        posterImdbRating != null || posterTmdbRating != null
 }

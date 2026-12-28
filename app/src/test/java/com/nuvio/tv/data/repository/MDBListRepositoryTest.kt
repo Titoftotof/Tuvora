@@ -277,6 +277,36 @@ class MDBListRepositoryTest {
         coVerify(exactly = 1) { api.getMedia("tmdb", "movie", "27205", "test-key", "keyword") }
     }
 
+    @Test
+    fun `poster ratings lookup returns unfiltered imdb and tmdb scores even when hero and provider toggles are off`() = runTest {
+        val response = MDBListMediaResponseDto(
+            ratings = listOf(
+                MDBListMediaRatingDto("imdb", 8.3),
+                MDBListMediaRatingDto("tmdb", 79.0)
+            )
+        )
+        coEvery { api.getMedia("tmdb", "show", "1396", "test-key", "keyword") } returns Response.success(response)
+        val minimalSettings = MDBListSettings(
+            enabled = true,
+            apiKey = "test-key",
+            showTrakt = false,
+            showImdb = false,
+            showTmdb = false,
+            showLetterboxd = false,
+            showTomatoes = false,
+            showAudience = false,
+            showMetacritic = false,
+            showMal = false,
+            showOnHero = false
+        )
+
+        val result = repository(minimalSettings).getPosterRatingsForTmdb(1396, "series")
+
+        assertEquals(8.3, result?.imdb)
+        assertEquals(79.0, result?.tmdb)
+        coVerify(exactly = 1) { api.getMedia("tmdb", "show", "1396", "test-key", "keyword") }
+    }
+
     private fun TestScope.repository(initialSettings: MDBListSettings = settings): MDBListRepository {
         val store = mockk<MDBListSettingsDataStore>()
         preferences.value = initialSettings

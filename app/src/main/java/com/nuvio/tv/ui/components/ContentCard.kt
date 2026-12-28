@@ -105,6 +105,8 @@ fun ContentCard(
     posterCardStyle: PosterCardStyle = PosterCardDefaults.Style,
     showLabels: Boolean = true,
     showImdbRatings: Boolean = true,
+    posterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
     placeholderShimmerOffsetState: State<Float>? = null,
     focusedPosterBackdropExpandEnabled: Boolean = false,
     focusedPosterBackdropExpandDelaySeconds: Int = 3,
@@ -650,7 +652,7 @@ fun ContentCard(
 
                 if (showImdbRatings && !isPlaceholderItem) {
                     CatalogPosterRatingBadge(
-                        rating = item.imdbRating,
+                        rating = item.resolvedPosterRating(posterRatingSource),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)
