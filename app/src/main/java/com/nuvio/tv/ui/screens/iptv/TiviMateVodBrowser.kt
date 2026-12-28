@@ -102,6 +102,7 @@ import com.nuvio.tv.ui.components.FocusScrollingText
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.components.MDBListRatingsRow
 import com.nuvio.tv.ui.components.NuvioDialog
+import com.nuvio.tv.ui.components.posterRatingAccentColor
 import com.nuvio.tv.ui.screens.settings.SettingsActionRow
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.util.contentTextDirection
@@ -1983,8 +1984,9 @@ private fun TiviMateVodPosterCard(
                     )
                 }
             }
-            val rating = item.resolvedPosterRating(posterRatingSource)?.takeIf { showRating && it > 0f }
-            if (rating != null) {
+            val resolvedRating = item.resolvedPosterRatingWithSource(posterRatingSource)
+                ?.takeIf { showRating && it.score > 0f }
+            if (resolvedRating != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -1994,11 +1996,11 @@ private fun TiviMateVodPosterCard(
                         .padding(horizontal = 5.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = String.format(Locale.US, "%.1f", rating),
+                        text = String.format(Locale.US, "%.1f", resolvedRating.score),
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TiviMateStyle.RatingText,
+                        color = posterRatingAccentColor(resolvedRating.source),
                     )
                 }
             }

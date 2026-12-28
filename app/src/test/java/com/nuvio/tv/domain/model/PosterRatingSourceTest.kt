@@ -100,5 +100,45 @@ class PosterRatingSourceTest {
         assertEquals(7.1f, preview.resolvedPosterRating(PosterRatingSource.CATALOG))
         assertEquals(8.8f, preview.resolvedPosterRating(PosterRatingSource.IMDB))
         assertEquals(8.4f, preview.resolvedPosterRating(PosterRatingSource.TMDB))
+
+        assertEquals(
+            ResolvedPosterRating(7.1f, PosterRatingSource.CATALOG),
+            preview.resolvedPosterRatingWithSource(PosterRatingSource.CATALOG)
+        )
+        assertEquals(
+            ResolvedPosterRating(8.8f, PosterRatingSource.IMDB),
+            preview.resolvedPosterRatingWithSource(PosterRatingSource.IMDB)
+        )
+        assertEquals(
+            ResolvedPosterRating(8.4f, PosterRatingSource.TMDB),
+            preview.resolvedPosterRatingWithSource(PosterRatingSource.TMDB)
+        )
+    }
+
+    @Test
+    fun `resolveRatingWithSource reports CATALOG when external source falls back`() {
+        assertEquals(
+            ResolvedPosterRating(6.8f, PosterRatingSource.CATALOG),
+            PosterRatingSource.IMDB.resolveRatingWithSource(
+                catalogRating = 6.8f,
+                posterImdbRating = null,
+                posterTmdbRating = 7.9f
+            )
+        )
+        assertEquals(
+            ResolvedPosterRating(6.8f, PosterRatingSource.CATALOG),
+            PosterRatingSource.TMDB.resolveRatingWithSource(
+                catalogRating = 6.8f,
+                posterImdbRating = 8.4f,
+                posterTmdbRating = null
+            )
+        )
+        assertNull(
+            PosterRatingSource.IMDB.resolveRatingWithSource(
+                catalogRating = null,
+                posterImdbRating = null,
+                posterTmdbRating = 7.9f
+            )
+        )
     }
 }

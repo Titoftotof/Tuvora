@@ -111,7 +111,9 @@ data class ModernCarouselItem(
     val heroPreview: HeroPreview,
     val payload: ModernPayload,
     val metaPreview: MetaPreview? = null,
-    val catalogPosterRating: Float? = null
+    val catalogPosterRating: Float? = null,
+    val catalogPosterRatingSource: com.nuvio.tv.domain.model.PosterRatingSource =
+        com.nuvio.tv.domain.model.PosterRatingSource.CATALOG
 )
 
 @Immutable
@@ -539,7 +541,11 @@ internal fun buildCatalogItem(
             trailerApiType = item.apiType
         ),
         metaPreview = item,
-        catalogPosterRating = item.resolvedPosterRating(posterRatingSource).takeIf { showImdbRatings }
+        catalogPosterRating = item.resolvedPosterRatingWithSource(posterRatingSource)
+            ?.takeIf { showImdbRatings }?.score,
+        catalogPosterRatingSource = item.resolvedPosterRatingWithSource(posterRatingSource)
+            ?.takeIf { showImdbRatings }?.source
+            ?: com.nuvio.tv.domain.model.PosterRatingSource.CATALOG
     )
 }
 

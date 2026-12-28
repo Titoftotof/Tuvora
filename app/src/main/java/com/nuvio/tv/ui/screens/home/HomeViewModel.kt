@@ -931,6 +931,14 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
+     * Triggers an MDBList poster-rating batch fetch for any unenriched items in [catalogKey]
+     * (used by See All when opening or paging a catalog row).
+     */
+    fun ensurePosterRatingsForCatalog(catalogKey: String) {
+        onCatalogRowItemsChanged(catalogKey)
+    }
+
+    /**
      * Called from the UI when a placeholder catalog row becomes visible.
      */
     fun requestLazyCatalogLoad(catalogKey: String) {

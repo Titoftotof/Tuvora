@@ -126,6 +126,12 @@ fun CatalogSeeAllScreen(
         }
     }
 
+    LaunchedEffect(catalogKey, isSearchMode, catalogRow?.items?.size, uiState.posterRatingSource) {
+        if (!isSearchMode && serverCatalog == null && catalogRow != null) {
+            viewModel.ensurePosterRatingsForCatalog(catalogKey)
+        }
+    }
+
     val gridState = rememberLazyGridState()
     val restoreFocusRequester = remember { FocusRequester() }
     // Persist the focused catalog item by stable id (not grid index) so return-from-Details
@@ -275,6 +281,8 @@ fun CatalogSeeAllScreen(
                             item = item,
                             posterCardStyle = posterCardStyle,
                             showLabel = uiState.posterLabelsEnabled,
+                            showRatings = uiState.homeImdbRatingsVisibility.showRatings,
+                            posterRatingSource = uiState.posterRatingSource,
                             isWatched = isWatched,
                             focusRequester = if (index == focusedItemIndex) restoreFocusRequester else null,
                             onFocused = {

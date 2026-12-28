@@ -350,8 +350,10 @@ fun GridContentCard(
                 }
 
                 if (showRatings && item.poster?.startsWith("placeholder://") != true) {
+                    val resolvedRating = item.resolvedPosterRatingWithSource(posterRatingSource)
                     CatalogPosterRatingBadge(
-                        rating = item.resolvedPosterRating(posterRatingSource),
+                        rating = resolvedRating?.score,
+                        source = resolvedRating?.source ?: com.nuvio.tv.domain.model.PosterRatingSource.CATALOG,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)

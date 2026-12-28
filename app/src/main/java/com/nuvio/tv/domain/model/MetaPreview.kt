@@ -49,12 +49,15 @@ data class MetaPreview(
             ?: landscapePoster?.takeIf { it.isNotBlank() }
             ?: poster.takeUnless { com.nuvio.tv.core.iptv.XtreamItemRegistry.parseId(id)?.kind == "vod" }
 
-    fun resolvedPosterRating(source: PosterRatingSource): Float? =
-        source.resolveRating(
+    fun resolvedPosterRatingWithSource(source: PosterRatingSource): ResolvedPosterRating? =
+        source.resolveRatingWithSource(
             catalogRating = imdbRating,
             posterImdbRating = posterImdbRating,
             posterTmdbRating = posterTmdbRating
         )
+
+    fun resolvedPosterRating(source: PosterRatingSource): Float? =
+        resolvedPosterRatingWithSource(source)?.score
 
     fun hasResolvedPosterSourceRatings(): Boolean =
         posterImdbRating != null || posterTmdbRating != null

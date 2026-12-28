@@ -89,12 +89,15 @@ data class XtreamHubItem(
     val posterImdbRating: Float? = null,
     val posterTmdbRating: Float? = null,
 ) {
-    fun resolvedPosterRating(source: PosterRatingSource): Float? =
-        source.resolveRating(
+    fun resolvedPosterRatingWithSource(source: PosterRatingSource): com.nuvio.tv.domain.model.ResolvedPosterRating? =
+        source.resolveRatingWithSource(
             catalogRating = imdbRating,
             posterImdbRating = posterImdbRating,
             posterTmdbRating = posterTmdbRating,
         )
+
+    fun resolvedPosterRating(source: PosterRatingSource): Float? =
+        resolvedPosterRatingWithSource(source)?.score
 
     fun hasResolvedPosterSourceRatings(): Boolean =
         posterImdbRating != null || posterTmdbRating != null

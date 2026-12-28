@@ -23,22 +23,35 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
+import com.nuvio.tv.domain.model.PosterRatingSource
 import java.util.Locale
+
+internal val PosterRatingColorCatalog = Color.White
+internal val PosterRatingColorImdb = Color(0xFFFFD54F)
+internal val PosterRatingColorTmdb = Color(0xFF01B4E4)
+
+internal fun posterRatingAccentColor(source: PosterRatingSource): Color = when (source) {
+    PosterRatingSource.CATALOG -> PosterRatingColorCatalog
+    PosterRatingSource.IMDB -> PosterRatingColorImdb
+    PosterRatingSource.TMDB -> PosterRatingColorTmdb
+}
 
 internal fun catalogPosterRatingText(rating: Float?, locale: Locale): String? =
     rating?.takeIf { it.isFinite() && it > 0f && it <= 10f }
         ?.let { String.format(locale, "%.1f", it) }
 
-/** Displays the catalog's own score. No metadata lookup or network work belongs in a card. */
+/** Displays a poster's resolved rating badge, color-coded by the effective rating source. */
 @Composable
 internal fun CatalogPosterRatingBadge(
     rating: Float?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    source: PosterRatingSource = PosterRatingSource.CATALOG
 ) {
     val localeTag = LocalLocale.current.toLanguageTag()
     val locale = remember(localeTag) { Locale.forLanguageTag(localeTag) }
     val text = remember(rating, locale) { catalogPosterRatingText(rating, locale) } ?: return
     val description = stringResource(R.string.catalog_poster_rating_description, text)
+    val accentColor = posterRatingAccentColor(source)
     Row(
         modifier = modifier
             .clearAndSetSemantics { contentDescription = description }
@@ -50,12 +63,12 @@ internal fun CatalogPosterRatingBadge(
         Icon(
             imageVector = Icons.Default.Star,
             contentDescription = null,
-            tint = Color(0xFFFFD54F),
+            tint = accentColor,
             modifier = Modifier.size(13.dp)
         )
         Text(
             text = text,
-            color = Color.White,
+            color = accentColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1

@@ -1,5 +1,13 @@
 package com.nuvio.tv.domain.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class ResolvedPosterRating(
+    val score: Float,
+    val source: PosterRatingSource
+)
+
 enum class PosterRatingSource {
     CATALOG,
     IMDB,
@@ -9,6 +17,22 @@ enum class PosterRatingSource {
         get() = this != CATALOG
 
     /**
+     * Resolves the 0..10 score and the effective source that produced it.
+     * Falls back to [CATALOG] when the chosen external source has no score for the item.
+     */
+    fun resolveRatingWithSource(
+        catalogRating: Float?,
+        posterImdbRating: Float?,
+        posterTmdbRating: Float?
+    ): ResolvedPosterRating? = when (this) {
+        CATALOG -> catalogRating.validPosterScore()?.let { ResolvedPosterRating(it, CATALOG) }
+        IMDB -> posterImdbRating.validPosterScore()?.let { ResolvedPosterRating(it, IMDB) }
+            ?: catalogRating.validPosterScore()?.let { ResolvedPosterRating(it, CATALOG) }
+        TMDB -> posterTmdbRating.validPosterScore()?.let { ResolvedPosterRating(it, TMDB) }
+            ?: catalogRating.validPosterScore()?.let { ResolvedPosterRating(it, CATALOG) }
+    }
+
+    /**
      * Resolves the 0..10 score to display on a poster badge.
      * Falls back to [catalogRating] when the chosen external source has no score for the item.
      */
@@ -16,11 +40,11 @@ enum class PosterRatingSource {
         catalogRating: Float?,
         posterImdbRating: Float?,
         posterTmdbRating: Float?
-    ): Float? = when (this) {
-        CATALOG -> catalogRating.validPosterScore()
-        IMDB -> posterImdbRating.validPosterScore() ?: catalogRating.validPosterScore()
-        TMDB -> posterTmdbRating.validPosterScore() ?: catalogRating.validPosterScore()
-    }
+    ): Float? = resolveRatingWithSource(
+        catalogRating = catalogRating,
+        posterImdbRating = posterImdbRating,
+        posterTmdbRating = posterTmdbRating
+    )?.score
 
     companion object {
         fun normalizeImdbScore(raw: Double?): Float? =

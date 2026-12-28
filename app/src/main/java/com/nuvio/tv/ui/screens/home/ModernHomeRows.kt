@@ -1617,6 +1617,7 @@ private fun ModernCarouselCard(
                 if (!item.imageUrl.isPlaceholder()) {
                     com.nuvio.tv.ui.components.CatalogPosterRatingBadge(
                         rating = item.catalogPosterRating,
+                        source = item.catalogPosterRatingSource,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)

@@ -1,7 +1,9 @@
 package com.nuvio.tv.ui.components
 
+import com.nuvio.tv.domain.model.PosterRatingSource
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -17,5 +19,19 @@ class CatalogPosterRatingBadgeTest {
         assertEquals("7,8", catalogPosterRatingText(7.8f, Locale.FRANCE))
         assertEquals("7.8", catalogPosterRatingText(7.8f, Locale.US))
         assertEquals("10,0", catalogPosterRatingText(10f, Locale.FRANCE))
+    }
+
+    @Test
+    fun accentColorsDistinguishCatalogImdbAndTmdbSources() {
+        val catalogColor = posterRatingAccentColor(PosterRatingSource.CATALOG)
+        val imdbColor = posterRatingAccentColor(PosterRatingSource.IMDB)
+        val tmdbColor = posterRatingAccentColor(PosterRatingSource.TMDB)
+
+        assertEquals(PosterRatingColorCatalog, catalogColor)
+        assertEquals(PosterRatingColorImdb, imdbColor)
+        assertEquals(PosterRatingColorTmdb, tmdbColor)
+        assertNotEquals(catalogColor, imdbColor)
+        assertNotEquals(catalogColor, tmdbColor)
+        assertNotEquals(imdbColor, tmdbColor)
     }
 }

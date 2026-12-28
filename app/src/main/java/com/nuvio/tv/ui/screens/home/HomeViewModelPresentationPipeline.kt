@@ -1091,6 +1091,16 @@ internal fun HomeViewModel.applyBatchCatalogItemMdbListRatings(
         }
     }
 
+    _fullCatalogRows.update { rows ->
+        var fullChanged = false
+        val updatedFullRows = rows.map { row ->
+            val patched = patchRow(row)
+            if (patched !== row) fullChanged = true
+            patched
+        }
+        if (fullChanged) updatedFullRows else rows
+    }
+
     ratingsByItemId.keys.forEach { itemId ->
         val existing = _enrichedPreviews.value[itemId]
         if (existing != null) {
