@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -52,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -231,8 +234,13 @@ fun XtreamHubScreen(
     val seriesTab = remember { FocusRequester() }
     // Disabled content types (per-playlist Content & Categories) hide their tab entirely.
     val account = uiState.selectedAccount
+    val liveAccounts = uiState.activeLiveAccounts
     val vodAccounts = uiState.activeVodAccounts
-    val showLive = account?.typeEnabled(XtreamAccount.TYPE_LIVE) != false
+    val showLive = if (liveAccounts.isNotEmpty()) {
+        liveAccounts.any { it.typeEnabled(XtreamAccount.TYPE_LIVE) }
+    } else {
+        account?.typeEnabled(XtreamAccount.TYPE_LIVE) != false
+    }
     val showMovies = if (vodAccounts.isNotEmpty()) {
         vodAccounts.any { it.typeEnabled(XtreamAccount.TYPE_MOVIES) }
     } else {
@@ -313,9 +321,21 @@ fun XtreamHubScreen(
     }
 
     val accountDisplayName = when {
-        uiState.section == XtreamSection.LIVE -> uiState.selectedAccount?.name
-            ?.let(com.nuvio.tv.core.iptv.PlaylistDisplayPolicy::displayName)
-            ?: stringResource(R.string.iptv_hub_account_fallback)
+        uiState.section == XtreamSection.LIVE -> {
+            if (uiState.isMultiPlaylistLive) {
+                val count = uiState.activeLiveAccounts.size
+                val totalLive = uiState.liveEligibleAccounts.size.coerceAtLeast(count)
+                if (count >= totalLive) {
+                    stringResource(R.string.iptv_hub_all_playlists_count, count)
+                } else {
+                    stringResource(R.string.iptv_hub_selected_playlists_count, count)
+                }
+            } else {
+                (uiState.activeLiveAccounts.firstOrNull() ?: uiState.selectedAccount)?.name
+                    ?.let(com.nuvio.tv.core.iptv.PlaylistDisplayPolicy::displayName)
+                    ?: stringResource(R.string.iptv_hub_account_fallback)
+            }
+        }
         uiState.isMultiPlaylistVod -> {
             val count = uiState.activeVodAccounts.size
             if (count >= uiState.accounts.size) {
@@ -488,7 +508,12 @@ fun XtreamHubScreen(
                     }
                 }
         ) {
-            val liveAccount = uiState.selectedAccount
+            val activeLiveIds = remember(uiState.activeLiveAccounts) {
+                uiState.activeLiveAccounts.map { it.id }
+            }
+            val liveAccount = uiState.selectedAccount?.takeIf { it.id in activeLiveIds }
+                ?: uiState.activeLiveAccounts.firstOrNull()
+                ?: uiState.selectedAccount
             if (!activeSectionEnabled) {
                 EmptyScreenState(
                     title = stringResource(R.string.iptv_hub_types_hidden_title),
@@ -503,6 +528,7 @@ fun XtreamHubScreen(
                     selectedTabRequester = if (showTopHeader) selectedTabRequester else null,
                     onPlayCatchUp = onPlayCatchUp,
                     onSwitchAccount = viewModel::selectAccount,
+                    visibleAccountIds = activeLiveIds,
                     accountName = accountDisplayName,
                     showAccountHeader = !showTopHeader,
                     onOpenAccountPicker = { showAccountPicker = true },
@@ -586,21 +612,48 @@ fun XtreamHubScreen(
                 sidebarRestoreToken++
             }
         }
-        val allowMultiVod = uiState.section != XtreamSection.LIVE && uiState.accounts.size > 1
-        if (allowMultiVod) {
-            val currentActiveIds = remember(uiState.activeVodAccounts) {
-                uiState.activeVodAccounts.map { it.id }.toSet()
+        val isLiveSection = uiState.section == XtreamSection.LIVE
+        val pickerAccounts = remember(isLiveSection, uiState.orderedLiveEligibleAccounts, uiState.orderedVodAccounts) {
+            if (isLiveSection) {
+                uiState.orderedLiveEligibleAccounts.ifEmpty { uiState.orderedVodAccounts }
+            } else {
+                uiState.orderedVodAccounts
             }
-            val allAccountIds = remember(uiState.accounts) {
-                uiState.accounts.map { it.id }.toSet()
+        }
+        val allowMultiSelect = pickerAccounts.size > 1
+        if (allowMultiSelect) {
+            val currentActiveIds = remember(isLiveSection, uiState.activeLiveAccounts, uiState.activeVodAccounts) {
+                val active = if (isLiveSection) uiState.activeLiveAccounts else uiState.activeVodAccounts
+                active.map { it.id }.toSet()
+            }
+            val initialOrder = remember(pickerAccounts) {
+                pickerAccounts.map { it.id }
+            }
+            val allAccountIds = remember(initialOrder) {
+                initialOrder.toSet()
+            }
+            val accountsById = remember(pickerAccounts) {
+                pickerAccounts.associateBy { it.id }
             }
             var draftIds by remember(showAccountPicker, currentActiveIds) {
                 mutableStateOf(currentActiveIds)
             }
+            var draftOrder by remember(showAccountPicker, initialOrder) {
+                mutableStateOf(initialOrder)
+            }
+            val applySelection: (Set<String>, List<String>) -> Unit = { ids, order ->
+                if (ids.isNotEmpty()) {
+                    if (isLiveSection) {
+                        viewModel.selectLiveAccounts(ids, orderedIds = order)
+                    } else {
+                        viewModel.selectVodAccounts(ids, orderedIds = order)
+                    }
+                }
+            }
             NuvioDialog(
                 onDismiss = {
-                    if (draftIds.isNotEmpty() && draftIds != currentActiveIds) {
-                        viewModel.selectVodAccounts(draftIds)
+                    if (draftIds.isNotEmpty() && (draftIds != currentActiveIds || draftOrder != initialOrder)) {
+                        applySelection(draftIds, draftOrder)
                     }
                     closeAccountPicker()
                 },
@@ -610,36 +663,68 @@ fun XtreamHubScreen(
             ) {
                 com.nuvio.tv.ui.screens.settings.SettingsActionRow(
                     title = stringResource(R.string.iptv_hub_all_playlists),
-                    subtitle = stringResource(R.string.iptv_hub_all_playlists_subtitle, uiState.accounts.size),
+                    subtitle = stringResource(R.string.iptv_hub_all_playlists_subtitle, pickerAccounts.size),
                     value = if (draftIds.size >= allAccountIds.size) stringResource(R.string.iptv_hub_provider_current) else null,
                     onClick = {
-                        viewModel.selectVodAccounts(allAccountIds)
+                        applySelection(allAccountIds, draftOrder)
                         closeAccountPicker()
                     },
                 )
-                uiState.accounts.forEach { acc ->
+                draftOrder.forEachIndexed { index, accountId ->
+                    val acc = accountsById[accountId] ?: return@forEachIndexed
                     val checked = acc.id in draftIds
-                    com.nuvio.tv.ui.screens.settings.SettingsToggleRow(
-                        title = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name),
-                        subtitle = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.maskedUrl(acc.baseUrl), // T7
-                        checked = checked,
-                        onToggle = {
-                            draftIds = if (checked) {
-                                if (draftIds.size > 1) draftIds - acc.id else draftIds
-                            } else {
-                                draftIds + acc.id
-                            }
-                        },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        com.nuvio.tv.ui.screens.settings.SettingsToggleRow(
+                            title = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name),
+                            subtitle = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.maskedUrl(acc.baseUrl), // T7
+                            checked = checked,
+                            onToggle = {
+                                draftIds = if (checked) {
+                                    if (draftIds.size > 1) draftIds - acc.id else draftIds
+                                } else {
+                                    draftIds + acc.id
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PlaylistOrderIconButton(
+                            icon = Icons.Default.KeyboardArrowUp,
+                            contentDescription = stringResource(R.string.iptv_hub_playlist_move_up),
+                            canMove = index > 0,
+                            onClick = {
+                                if (index > 0) {
+                                    val updated = draftOrder.toMutableList()
+                                    val moved = updated.removeAt(index)
+                                    updated.add(index - 1, moved)
+                                    draftOrder = updated
+                                }
+                            },
+                        )
+                        PlaylistOrderIconButton(
+                            icon = Icons.Default.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.iptv_hub_playlist_move_down),
+                            canMove = index < draftOrder.lastIndex,
+                            onClick = {
+                                if (index < draftOrder.lastIndex) {
+                                    val updated = draftOrder.toMutableList()
+                                    val moved = updated.removeAt(index)
+                                    updated.add(index + 1, moved)
+                                    draftOrder = updated
+                                }
+                            },
+                        )
+                    }
                 }
                 com.nuvio.tv.ui.screens.settings.SettingsActionRow(
                     title = stringResource(R.string.iptv_hub_apply_playlists, draftIds.size),
                     subtitle = null,
                     value = null,
                     onClick = {
-                        if (draftIds.isNotEmpty()) {
-                            viewModel.selectVodAccounts(draftIds)
-                        }
+                        applySelection(draftIds, draftOrder)
                         closeAccountPicker()
                     },
                 )
@@ -670,6 +755,49 @@ fun XtreamHubScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PlaylistOrderIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    canMove: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = { if (canMove) onClick() },
+        modifier = Modifier
+            .size(width = 44.dp, height = 56.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = CardDefaults.colors(
+            containerColor = NuvioTheme.colors.BackgroundElevated,
+            focusedContainerColor = NuvioTheme.colors.FocusBackground,
+        ),
+        border = CardDefaults.border(
+            focusedBorder = Border(
+                border = BorderStroke(2.dp, NuvioTheme.colors.FocusRing),
+                shape = RoundedCornerShape(12.dp),
+            ),
+        ),
+        scale = CardDefaults.scale(focusedScale = 1.04f),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (canMove) 1f else 0.3f),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.tv.material3.Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (focused) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.TextSecondary,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }

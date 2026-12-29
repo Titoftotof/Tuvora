@@ -161,6 +161,7 @@ fun LiveGuide(
     onPlayCatchUp: (url: String, title: String, contentId: String, startMs: Long, endMs: Long) -> Unit = { _, _, _, _, _ -> },
     /** F03: an All-favorites channel of another playlist was chosen — switch the guide to [accountId]. */
     onSwitchAccount: (accountId: String) -> Unit = {},
+    visibleAccountIds: List<String>? = null,
     accountName: String = "",
     showAccountHeader: Boolean = false,
     onOpenAccountPicker: (() -> Unit)? = null,
@@ -193,6 +194,9 @@ fun LiveGuide(
             viewModel.setAccount(account)
         }
     }
+    LaunchedEffect(visibleAccountIds) {
+        viewModel.setVisibleAccountIds(visibleAccountIds)
+    }
 
     // Minute tick drives the now-progress bar and rolls the timeline window at half-hour marks.
     val nowMs by produceState(System.currentTimeMillis()) {
@@ -218,8 +222,10 @@ fun LiveGuide(
     val categoryListState = rememberLazyListState()
     val sidebarFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var expandedAccountIds by remember { mutableStateOf(setOf(account.id)) }
-    LaunchedEffect(account.id) {
-        expandedAccountIds = expandedAccountIds + account.id
+    LaunchedEffect(account.id, visibleAccountIds) {
+        val pruned = visibleAccountIds?.let { allowed -> expandedAccountIds.filterTo(HashSet()) { it in allowed } }
+            ?: expandedAccountIds
+        expandedAccountIds = pruned + account.id
     }
     var inCategory by remember(uiState.selectedCategoryId) { mutableStateOf(false) }
     var pendingCategoryFocus by remember { mutableStateOf(false) }
@@ -874,9 +880,8 @@ fun LiveGuide(
             .firstOrNull { it.id == uiState.selectedCategoryId }
             ?.let { cat -> cat.special?.labelRes?.let { stringResource(it) } ?: cat.name }
             .orEmpty()
-        val resolvedAccountName = accountName.ifBlank {
-            com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(account.name)
-        }
+        val activePlaylistName = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(account.name)
+        val resolvedAccountName = accountName.ifBlank { activePlaylistName }
         var initialCategoryFocusDone by remember(account.id, autoFocusCategories) {
             mutableStateOf(!autoFocusCategories)
         }
@@ -1163,7 +1168,7 @@ fun LiveGuide(
                             GuidePlaybackInteractionPolicy.showFocusedError(uiState.focusedChannelId, errorChannelId)
                         }) ?: uiState.actionError,
                         directFullscreen = guideDirectFullscreen,
-                        playlistName = resolvedAccountName,
+                        playlistName = activePlaylistName,
                         groupName = selectedCategoryLabel,
                         showSearchChip = showInlineSearchChip && !fullscreen,
                         searchQuery = uiState.searchQuery,
@@ -1572,7 +1577,7 @@ fun LiveGuide(
                         // Focus back behind the video so the root handler gets the keys again.
                         fullscreenAnchor.requestFocusOrFalse()
                     },
-                    playlistName = resolvedAccountName,
+                    playlistName = activePlaylistName,
                     categories = uiState.categories.filter { it.special != GuideSpecial.SEARCH },
                     selectedCategoryId = uiState.selectedCategoryId,
                     onSelectCategory = { viewModel.selectCategory(it) },

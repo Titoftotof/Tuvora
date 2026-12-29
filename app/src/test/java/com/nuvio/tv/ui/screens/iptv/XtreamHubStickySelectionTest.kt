@@ -163,4 +163,42 @@ class XtreamHubStickySelectionTest {
         assertEquals("acc-a" to "42", HubCategoryKey.decode(encoded))
         assertNull(HubCategoryKey.decode("42"))
     }
+
+    @Test
+    fun `resolveStickyLiveAccounts defaults to fallback single and restores remembered 2 of 3`() {
+        val vodOnly = XtreamAccount(
+            id = "vod",
+            name = "VOD",
+            baseUrl = "http://vod.example:8080",
+            username = "u",
+            password = "p",
+            contentTypes = setOf(XtreamAccount.TYPE_MOVIES),
+        )
+        val accounts = listOf(account("a"), account("b"), account("c"), vodOnly)
+
+        val defaultSingle = resolveStickyLiveAccounts(
+            current = emptySet(),
+            remembered = emptySet(),
+            fallbackAccountId = "b",
+            accounts = accounts,
+        )
+        assertEquals(setOf("b"), defaultSingle)
+
+        val rememberedTwo = resolveStickyLiveAccounts(
+            current = emptySet(),
+            remembered = setOf("a", "c", "vod"),
+            fallbackAccountId = "b",
+            accounts = accounts,
+        )
+        assertEquals(setOf("a", "c"), rememberedTwo)
+    }
+
+    @Test
+    fun `orderAccountsByIds sorts by preferred order and appends new accounts stably`() {
+        val accounts = listOf(account("a"), account("b"), account("c"), account("d"))
+
+        val ordered = orderAccountsByIds(accounts, preferredOrder = listOf("c", "gone", "a"))
+
+        assertEquals(listOf("c", "a", "b", "d"), ordered.map { it.id })
+    }
 }

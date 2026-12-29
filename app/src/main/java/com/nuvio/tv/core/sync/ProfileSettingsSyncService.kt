@@ -228,6 +228,7 @@ class ProfileSettingsSyncService @Inject constructor(
         PLAYER_SETTINGS_FEATURE,
         StreamBadgeSettingsDataStore.FEATURE,
         PluginDataStore.FEATURE,
+        com.nuvio.tv.data.local.XtreamHubSelectionStore.SYNCED_FEATURE,
         "trailer_settings",
         "tmdb_settings",
         "mdblist_settings",

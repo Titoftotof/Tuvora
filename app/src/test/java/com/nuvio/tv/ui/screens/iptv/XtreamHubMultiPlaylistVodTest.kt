@@ -74,20 +74,24 @@ class XtreamHubMultiPlaylistVodTest {
         remembered: RememberedHubSelection = RememberedHubSelection(accountA.id, XtreamSection.MOVIES.name),
         sharedAccountFlow: MutableStateFlow<String?> = MutableStateFlow(accountA.id),
         sharedVodFlow: MutableStateFlow<Set<String>> = MutableStateFlow(remembered.vodAccountIds),
+        sharedLiveFlow: MutableStateFlow<Set<String>> = MutableStateFlow(remembered.liveAccountIds),
+        accountsList: List<XtreamAccount> = listOf(accountA, accountB),
         clientA: IptvClient,
         clientB: IptvClient,
     ): Pair<XtreamHubViewModel, XtreamHubSelectionStore> {
         val store = mockk<XtreamAccountStore> {
-            every { accounts } returns MutableStateFlow(listOf(accountA, accountB))
+            every { accounts } returns MutableStateFlow(accountsList)
         }
         val factory = mockk<IptvClientFactory> {
             every { clientFor(accountA) } returns clientA
             every { clientFor(accountB) } returns clientB
+            every { clientFor(match { it.id != accountA.id && it.id != accountB.id }) } returns clientA
         }
         val selection = mockk<XtreamHubSelectionStore>(relaxed = true) {
             coEvery { read() } returns remembered
             every { selectedAccountId } returns sharedAccountFlow
             every { selectedVodAccountIds } returns sharedVodFlow
+            every { selectedLiveAccountIds } returns sharedLiveFlow
         }
         val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>(relaxed = true) {
             coEvery { categoriesFor(any(), any()) } returns emptyList()
@@ -332,5 +336,102 @@ class XtreamHubMultiPlaylistVodTest {
             assertEquals(setOf(accountB.id), vm.uiState.value.selectedVodAccountIds)
             assertFalse(vm.uiState.value.isMultiPlaylistVod)
             assertEquals(listOf("Movies B"), vm.uiState.value.categories.map { it.name })
+        }
+
+    @Test
+    fun `live tv multi-playlist selection lets user pick 2 of 3 and preserves selection on silent switch`() =
+        runTest(main.dispatcher) {
+            val accountC = XtreamAccount(
+                id = "http://gamma.invalid|u",
+                name = "Playlist C",
+                baseUrl = "http://gamma.invalid",
+                username = "u",
+                password = "p",
+            )
+            val clientA = mockk<XtreamClient>(relaxed = true)
+            val clientB = mockk<XtreamClient>(relaxed = true)
+            val (vm, selection) = buildVm(
+                fixedSection = XtreamSection.LIVE,
+                remembered = RememberedHubSelection(accountA.id, XtreamSection.LIVE.name),
+                accountsList = listOf(accountA, accountB, accountC),
+                clientA = clientA,
+                clientB = clientB,
+            )
+            runCurrent()
+
+            // Default: single playlist selected until user opts into multiple.
+            assertEquals(setOf(accountA.id), vm.uiState.value.selectedLiveAccountIds)
+            assertFalse(vm.uiState.value.isMultiPlaylistLive)
+
+            // User picks 2 of 3 (A + C): keeps active A without interrupting it, persists set.
+            vm.selectLiveAccounts(setOf(accountA.id, accountC.id))
+            runCurrent()
+            assertEquals(setOf(accountA.id, accountC.id), vm.uiState.value.selectedLiveAccountIds)
+            assertEquals(accountA.id, vm.uiState.value.selectedAccountId)
+            assertTrue(vm.uiState.value.isMultiPlaylistLive)
+            coVerify { selection.saveLiveAccounts(setOf(accountA.id, accountC.id)) }
+
+            // User opens a group in Playlist C -> selectAccount(C) switches active account WITHOUT dropping A!
+            vm.selectAccount(accountC.id)
+            runCurrent()
+            assertEquals(accountC.id, vm.uiState.value.selectedAccountId)
+            assertEquals(setOf(accountA.id, accountC.id), vm.uiState.value.selectedLiveAccountIds)
+            assertTrue(vm.uiState.value.isMultiPlaylistLive)
+
+            // User unchecks C and selects only B -> active account switches to B and multi-mode ends.
+            vm.selectLiveAccounts(setOf(accountB.id))
+            runCurrent()
+            assertEquals(accountB.id, vm.uiState.value.selectedAccountId)
+            assertEquals(setOf(accountB.id), vm.uiState.value.selectedLiveAccountIds)
+            assertFalse(vm.uiState.value.isMultiPlaylistLive)
+            coVerify { selection.saveLiveAccounts(setOf(accountB.id)) }
+        }
+
+    @Test
+    fun `live tv and vod maintain independent custom playlist orders`() =
+        runTest(main.dispatcher) {
+            val clientA = mockk<XtreamClient>(relaxed = true) {
+                coEvery { vodCategories(accountA) } returns Result.success(listOf(XtreamCategory("1", "Movies A")))
+            }
+            val clientB = mockk<XtreamClient>(relaxed = true) {
+                coEvery { vodCategories(accountB) } returns Result.success(listOf(XtreamCategory("2", "Movies B")))
+            }
+            val (vm, selection) = buildVm(
+                fixedSection = null,
+                remembered = RememberedHubSelection(
+                    accountId = accountA.id,
+                    section = XtreamSection.MOVIES.name,
+                    vodAccountIds = setOf(accountA.id, accountB.id),
+                    liveAccountIds = setOf(accountA.id, accountB.id),
+                ),
+                clientA = clientA,
+                clientB = clientB,
+            )
+            runCurrent()
+
+            // VOD puts B first, A second -> categories follow B then A.
+            vm.selectVodAccounts(setOf(accountA.id, accountB.id), orderedIds = listOf(accountB.id, accountA.id))
+            runCurrent()
+            assertEquals(listOf(accountB.id, accountA.id), vm.uiState.value.activeVodAccounts.map { it.id })
+            assertEquals(listOf("Movies B", "Movies A"), vm.uiState.value.categories.map { it.name })
+            coVerify { selection.saveVodAccountOrder(listOf(accountB.id, accountA.id)) }
+
+            // Live TV keeps its own independent order (A first, B second), then flips to B first.
+            vm.selectSection(XtreamSection.LIVE)
+            runCurrent()
+            assertEquals(listOf(accountA.id, accountB.id), vm.uiState.value.activeLiveAccounts.map { it.id })
+
+            vm.selectLiveAccounts(setOf(accountA.id, accountB.id), orderedIds = listOf(accountB.id, accountA.id))
+            runCurrent()
+            assertEquals(listOf(accountB.id, accountA.id), vm.uiState.value.activeLiveAccounts.map { it.id })
+            coVerify { selection.saveLiveAccountOrder(listOf(accountB.id, accountA.id)) }
+
+            // Reversing VOD back to A, B does NOT affect Live TV's B, A order!
+            vm.selectSection(XtreamSection.MOVIES)
+            runCurrent()
+            vm.selectVodAccounts(setOf(accountA.id, accountB.id), orderedIds = listOf(accountA.id, accountB.id))
+            runCurrent()
+            assertEquals(listOf(accountA.id, accountB.id), vm.uiState.value.activeVodAccounts.map { it.id })
+            assertEquals(listOf(accountB.id, accountA.id), vm.uiState.value.activeLiveAccounts.map { it.id })
         }
 }

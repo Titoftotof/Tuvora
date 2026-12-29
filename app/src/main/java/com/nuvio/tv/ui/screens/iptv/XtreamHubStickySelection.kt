@@ -48,3 +48,49 @@ internal fun resolveStickyVodAccounts(
     val fallback = fallbackAccountId?.takeIf { it in enabledIds } ?: enabledIds.first()
     return setOf(fallback)
 }
+
+/**
+ * Multi-playlist selection resolver for Live TV.
+ *
+ * Mirrors [resolveStickyVodAccounts], restricted to accounts with Live TV enabled.
+ * Defaults to the single active [fallbackAccountId] (or first live-enabled account) until the user
+ * chooses multiple playlists in the picker.
+ */
+internal fun resolveStickyLiveAccounts(
+    current: Set<String>,
+    remembered: Set<String>,
+    fallbackAccountId: String?,
+    accounts: List<XtreamAccount>,
+): Set<String> {
+    val enabledLiveIds = accounts
+        .filter { it.availableOnDevice && it.typeEnabled(XtreamAccount.TYPE_LIVE) }
+        .map { it.id }
+        .toSet()
+    if (enabledLiveIds.isEmpty()) return emptySet()
+    val preferred = if (current.isNotEmpty()) current else remembered
+    val surviving = preferred.filterTo(LinkedHashSet()) { it in enabledLiveIds }
+    if (surviving.isNotEmpty()) return surviving
+    val fallback = fallbackAccountId?.takeIf { it in enabledLiveIds } ?: enabledLiveIds.first()
+    return setOf(fallback)
+}
+
+/**
+ * Applies a user-chosen playlist display order to [accounts].
+ *
+ * Accounts listed in [preferredOrder] come first in that exact order; any newly added accounts not
+ * yet present in [preferredOrder] follow in their original store order. Unknown/deleted ids are
+ * ignored safely.
+ */
+internal fun orderAccountsByIds(
+    accounts: List<XtreamAccount>,
+    preferredOrder: List<String>,
+): List<XtreamAccount> {
+    if (accounts.size <= 1 || preferredOrder.isEmpty()) return accounts
+    val indexById = preferredOrder.withIndex().associate { it.value to it.index }
+    return accounts.withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<XtreamAccount>> { indexById[it.value.id] ?: Int.MAX_VALUE }
+                .thenBy { it.index },
+        )
+        .map { it.value }
+}

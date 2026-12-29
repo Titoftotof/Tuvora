@@ -13,11 +13,14 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** What the IPTV hub remembered from the last visit: provider id + section tab name + VOD multi-selection. */
+/** What the IPTV hub remembered from the last visit: provider id + section tab name + multi-selections + per-section order. */
 data class RememberedHubSelection(
     val accountId: String? = null,
     val section: String? = null,
     val vodAccountIds: Set<String> = emptySet(),
+    val liveAccountIds: Set<String> = emptySet(),
+    val vodAccountOrder: List<String> = emptyList(),
+    val liveAccountOrder: List<String> = emptyList(),
 )
 
 /**
@@ -37,8 +40,16 @@ class XtreamHubSelectionStore @Inject constructor(
     private val accountKey = stringPreferencesKey("xtream_hub_selected_account")
     private val sectionKey = stringPreferencesKey("xtream_hub_selected_section")
     private val vodAccountsKey = stringSetPreferencesKey("xtream_hub_selected_vod_accounts")
+    private val liveAccountsKey = stringSetPreferencesKey("xtream_hub_selected_live_accounts")
+    private val vodAccountOrderKey = stringPreferencesKey("xtream_hub_vod_account_order")
+    private val liveAccountOrderKey = stringPreferencesKey("xtream_hub_live_account_order")
 
     private fun store(pid: Int = profileManager.activeProfileId.value) = factory.get(pid, FEATURE)
+    private fun syncedStore(pid: Int = profileManager.activeProfileId.value) = factory.get(pid, SYNCED_FEATURE)
+
+    private fun encodeOrder(ids: List<String>): String = ids.filter { it.isNotBlank() }.distinct().joinToString("\n")
+    private fun decodeOrder(raw: String?): List<String> =
+        raw?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
 
     /** Reactive selected provider for the active profile so split IPTV screens stay in sync. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -48,21 +59,49 @@ class XtreamHubSelectionStore @Inject constructor(
         }
         .distinctUntilChanged()
 
-    /** Reactive selected VOD providers (Movies & Series) for the active profile. */
+    /** Reactive selected VOD providers (Movies & Series) for the active profile (synced across devices). */
     @OptIn(ExperimentalCoroutinesApi::class)
     val selectedVodAccountIds: Flow<Set<String>> = profileManager.activeProfileId
         .flatMapLatest { pid ->
-            factory.get(pid, FEATURE).data.map { prefs -> prefs[vodAccountsKey].orEmpty() }
+            factory.get(pid, SYNCED_FEATURE).data.map { prefs -> prefs[vodAccountsKey].orEmpty() }
+        }
+        .distinctUntilChanged()
+
+    /** Reactive selected Live TV providers for the active profile (synced across devices). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedLiveAccountIds: Flow<Set<String>> = profileManager.activeProfileId
+        .flatMapLatest { pid ->
+            factory.get(pid, SYNCED_FEATURE).data.map { prefs -> prefs[liveAccountsKey].orEmpty() }
+        }
+        .distinctUntilChanged()
+
+    /** Reactive per-section playlist order for Movies & Series (synced across devices). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedVodAccountOrder: Flow<List<String>> = profileManager.activeProfileId
+        .flatMapLatest { pid ->
+            factory.get(pid, SYNCED_FEATURE).data.map { prefs -> decodeOrder(prefs[vodAccountOrderKey]) }
+        }
+        .distinctUntilChanged()
+
+    /** Reactive per-section playlist order for Live TV (synced across devices). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedLiveAccountOrder: Flow<List<String>> = profileManager.activeProfileId
+        .flatMapLatest { pid ->
+            factory.get(pid, SYNCED_FEATURE).data.map { prefs -> decodeOrder(prefs[liveAccountOrderKey]) }
         }
         .distinctUntilChanged()
 
     /** One-shot read for the active profile — the hub restores from this at entry. */
     suspend fun read(): RememberedHubSelection {
-        val prefs = store().data.first()
+        val localPrefs = store().data.first()
+        val syncedPrefs = syncedStore().data.first()
         return RememberedHubSelection(
-            accountId = prefs[accountKey],
-            section = prefs[sectionKey],
-            vodAccountIds = prefs[vodAccountsKey].orEmpty(),
+            accountId = localPrefs[accountKey],
+            section = localPrefs[sectionKey],
+            vodAccountIds = syncedPrefs[vodAccountsKey] ?: localPrefs[vodAccountsKey].orEmpty(),
+            liveAccountIds = syncedPrefs[liveAccountsKey] ?: localPrefs[liveAccountsKey].orEmpty(),
+            vodAccountOrder = decodeOrder(syncedPrefs[vodAccountOrderKey] ?: localPrefs[vodAccountOrderKey]),
+            liveAccountOrder = decodeOrder(syncedPrefs[liveAccountOrderKey] ?: localPrefs[liveAccountOrderKey]),
         )
     }
 
@@ -81,10 +120,33 @@ class XtreamHubSelectionStore @Inject constructor(
         }
     }
 
-    /** Persist the multi-playlist selection for Movies & Series. */
+    /** Persist the multi-playlist selection for Movies & Series (synced across devices). */
     suspend fun saveVodAccounts(accountIds: Set<String>) {
-        store().edit { prefs ->
+        syncedStore().edit { prefs ->
             if (accountIds.isEmpty()) prefs.remove(vodAccountsKey) else prefs[vodAccountsKey] = accountIds
+        }
+    }
+
+    /** Persist the multi-playlist selection for Live TV (synced across devices). */
+    suspend fun saveLiveAccounts(accountIds: Set<String>) {
+        syncedStore().edit { prefs ->
+            if (accountIds.isEmpty()) prefs.remove(liveAccountsKey) else prefs[liveAccountsKey] = accountIds
+        }
+    }
+
+    /** Persist the playlist display order for Movies & Series (synced across devices). */
+    suspend fun saveVodAccountOrder(orderedIds: List<String>) {
+        syncedStore().edit { prefs ->
+            val encoded = encodeOrder(orderedIds)
+            if (encoded.isEmpty()) prefs.remove(vodAccountOrderKey) else prefs[vodAccountOrderKey] = encoded
+        }
+    }
+
+    /** Persist the playlist display order for Live TV (synced across devices). */
+    suspend fun saveLiveAccountOrder(orderedIds: List<String>) {
+        syncedStore().edit { prefs ->
+            val encoded = encodeOrder(orderedIds)
+            if (encoded.isEmpty()) prefs.remove(liveAccountOrderKey) else prefs[liveAccountOrderKey] = encoded
         }
     }
 
@@ -95,19 +157,51 @@ class XtreamHubSelectionStore @Inject constructor(
     suspend fun forgetAccountIf(shouldForget: (rememberedAccountId: String?) -> Boolean) {
         store().edit { prefs ->
             if (shouldForget(prefs[accountKey])) prefs.remove(accountKey)
-            val currentVod = prefs[vodAccountsKey]
-            if (!currentVod.isNullOrEmpty()) {
-                val remaining = currentVod.filterNot { shouldForget(it) }.toSet()
-                if (remaining.isEmpty()) {
-                    prefs.remove(vodAccountsKey)
-                } else if (remaining.size != currentVod.size) {
-                    prefs[vodAccountsKey] = remaining
-                }
+            pruneMultiSelectionKeys(prefs, shouldForget)
+        }
+        syncedStore().edit { prefs ->
+            pruneMultiSelectionKeys(prefs, shouldForget)
+        }
+    }
+
+    private fun pruneMultiSelectionKeys(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        shouldForget: (rememberedAccountId: String?) -> Boolean,
+    ) {
+        val currentVod = prefs[vodAccountsKey]
+        if (!currentVod.isNullOrEmpty()) {
+            val remaining = currentVod.filterNot { shouldForget(it) }.toSet()
+            if (remaining.isEmpty()) {
+                prefs.remove(vodAccountsKey)
+            } else if (remaining.size != currentVod.size) {
+                prefs[vodAccountsKey] = remaining
             }
+        }
+        val currentLive = prefs[liveAccountsKey]
+        if (!currentLive.isNullOrEmpty()) {
+            val remaining = currentLive.filterNot { shouldForget(it) }.toSet()
+            if (remaining.isEmpty()) {
+                prefs.remove(liveAccountsKey)
+            } else if (remaining.size != currentLive.size) {
+                prefs[liveAccountsKey] = remaining
+            }
+        }
+        val currentVodOrder = decodeOrder(prefs[vodAccountOrderKey])
+        if (currentVodOrder.isNotEmpty()) {
+            val remaining = currentVodOrder.filterNot { shouldForget(it) }
+            if (remaining.isEmpty()) prefs.remove(vodAccountOrderKey)
+            else if (remaining.size != currentVodOrder.size) prefs[vodAccountOrderKey] = encodeOrder(remaining)
+        }
+        val currentLiveOrder = decodeOrder(prefs[liveAccountOrderKey])
+        if (currentLiveOrder.isNotEmpty()) {
+            val remaining = currentLiveOrder.filterNot { shouldForget(it) }
+            if (remaining.isEmpty()) prefs.remove(liveAccountOrderKey)
+            else if (remaining.size != currentLiveOrder.size) prefs[liveAccountOrderKey] = encodeOrder(remaining)
         }
     }
 
     companion object {
-        private const val FEATURE = "xtream_accounts"   // reuse the IPTV datastore file
+        private const val FEATURE = "xtream_accounts"          // local last-visited provider/tab
+        const val SYNCED_FEATURE = "iptv_hub_selection"        // synced multi-playlist picks & per-section order
     }
 }

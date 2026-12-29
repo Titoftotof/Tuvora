@@ -295,6 +295,8 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private val channelsCache = mutableMapOf<String, List<GuideChannel>>()      // "accountId|categoryId"
     // TiviMate-style multi-playlist groups sidebar state (declared before init for the inline-emit reason above).
     private var liveAccounts: List<XtreamAccount> = emptyList()
+    /** Ordered subset of live-enabled playlist ids selected by the user; null = all live accounts (legacy/default). */
+    private var visibleAccountIds: List<String>? = null
     private val sectionLoadStatus = mutableMapOf<String, LoadStatus>()
     private val sectionCategoryJobs = mutableMapOf<String, Job>()
     private var pendingAccountCategory: Pair<String, String>? = null
@@ -937,8 +939,28 @@ class XtreamLiveGuideViewModel @Inject constructor(
         return visible.firstOrNull { it.id == pending.second }?.id
     }
 
+    /** Restricts and orders the TiviMate-style multi-playlist sidebar to the user's selected playlists (null = all live playlists). */
+    fun setVisibleAccountIds(accountIds: Collection<String>?) {
+        val next = accountIds?.toList()
+        if (visibleAccountIds == next) return
+        visibleAccountIds = next
+        if (next != null) {
+            val allowed = next.toHashSet()
+            sectionCategoryJobs.keys.filterNot { it in allowed }.toList().forEach { id ->
+                sectionCategoryJobs.remove(id)?.cancel()
+            }
+        }
+        rebuildPlaylistSections()
+    }
+
+    private fun visibleLiveAccounts(): List<XtreamAccount> {
+        val ordered = visibleAccountIds ?: return liveAccounts
+        val byId = liveAccounts.associateBy { it.id }
+        return ordered.mapNotNull { byId[it] }
+    }
+
     private fun rebuildPlaylistSections() {
-        val eligible = liveAccounts
+        val eligible = visibleLiveAccounts()
         if (eligible.size <= 1) {
             if (_uiState.value.playlistSections.isNotEmpty()) {
                 _uiState.update { it.copy(playlistSections = emptyList()) }
@@ -987,7 +1009,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
      */
     fun loadPlaylistSectionCategories(accountId: String, force: Boolean = false) {
         if (accountId == account?.id) return
-        val targetAcc = liveAccounts.firstOrNull { it.id == accountId } ?: return
+        val targetAcc = visibleLiveAccounts().firstOrNull { it.id == accountId } ?: return
         val expired = com.nuvio.tv.core.iptv.IptvCatalogFreshness.stale(
             cacheCheckedAt[accountId], targetAcc.autoRefreshHours, System.currentTimeMillis(),
         )

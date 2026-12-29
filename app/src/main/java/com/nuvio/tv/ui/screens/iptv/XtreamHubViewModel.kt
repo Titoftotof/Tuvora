@@ -155,6 +155,11 @@ data class XtreamHubUiState(
     val selectedAccountId: String? = null,
     /** Playlists selected for Movies & Series browsing (empty = fall back to [selectedAccountId]). */
     val selectedVodAccountIds: Set<String> = emptySet(),
+    /** Playlists selected for Live TV browsing (empty = fall back to [selectedAccountId]). */
+    val selectedLiveAccountIds: Set<String> = emptySet(),
+    /** Per-section user-defined display order of playlists (independent for Movies/Series vs Live TV). */
+    val vodAccountOrder: List<String> = emptyList(),
+    val liveAccountOrder: List<String> = emptyList(),
     val section: XtreamSection = XtreamSection.MOVIES,
     val categories: List<XtreamCategory> = emptyList(),
     /** Maps UI category key -> owning accountId when multiple VOD playlists are active. */
@@ -195,11 +200,34 @@ data class XtreamHubUiState(
     val mdbListRatingOrder: List<String> = MDBListSettings.DEFAULT_RATING_ORDER,
 ) {
     val selectedAccount: XtreamAccount? get() = accounts.firstOrNull { it.id == selectedAccountId }
+    val liveEligibleAccounts: List<XtreamAccount>
+        get() = accounts.filter { it.typeEnabled(XtreamAccount.TYPE_LIVE) }
+    val orderedVodAccounts: List<XtreamAccount>
+        get() = orderAccountsByIds(accounts, vodAccountOrder)
+    val orderedLiveEligibleAccounts: List<XtreamAccount>
+        get() = orderAccountsByIds(liveEligibleAccounts, liveAccountOrder)
+    val activeLiveAccounts: List<XtreamAccount>
+        get() {
+            val eligible = orderedLiveEligibleAccounts
+            if (eligible.isEmpty()) return listOfNotNull(selectedAccount)
+            if (selectedLiveAccountIds.isEmpty()) {
+                val fallback = selectedAccount?.takeIf { it.typeEnabled(XtreamAccount.TYPE_LIVE) } ?: eligible.firstOrNull()
+                return listOfNotNull(fallback)
+            }
+            val matched = eligible.filter { it.id in selectedLiveAccountIds }
+            return matched.ifEmpty {
+                val fallback = selectedAccount?.takeIf { it.typeEnabled(XtreamAccount.TYPE_LIVE) } ?: eligible.firstOrNull()
+                listOfNotNull(fallback)
+            }
+        }
+    val isMultiPlaylistLive: Boolean
+        get() = section == XtreamSection.LIVE && activeLiveAccounts.size > 1
     val activeVodAccounts: List<XtreamAccount>
         get() {
             if (section == XtreamSection.LIVE) return listOfNotNull(selectedAccount)
+            val ordered = orderedVodAccounts
             if (selectedVodAccountIds.isEmpty()) return listOfNotNull(selectedAccount)
-            val matched = accounts.filter { it.id in selectedVodAccountIds }
+            val matched = ordered.filter { it.id in selectedVodAccountIds }
             return matched.ifEmpty { listOfNotNull(selectedAccount) }
         }
     val isMultiPlaylistVod: Boolean
@@ -521,6 +549,17 @@ class XtreamHubViewModel @Inject constructor(
                         fallbackAccountId = selected,
                         accounts = accounts,
                     )
+                    val selectedLive = resolveStickyLiveAccounts(
+                        current = _uiState.value.selectedLiveAccountIds,
+                        remembered = remembered.liveAccountIds,
+                        fallbackAccountId = selected,
+                        accounts = accounts,
+                    )
+                    val effectiveSelected = if (fixedSection == XtreamSection.LIVE && selectedLive.isNotEmpty() && selected !in selectedLive) {
+                        selectedLive.first()
+                    } else {
+                        selected
+                    }
                     val section = if (fixedSection != null) {
                         restoreSection = false
                         fixedSection
@@ -538,16 +577,22 @@ class XtreamHubViewModel @Inject constructor(
                         // A disabled content type hides its tab — never leave the section on one.
                         coerceSection(
                             current = wanted,
-                            liveAcc = accounts.firstOrNull { it.id == selected },
+                            liveAcc = accounts.firstOrNull { it.id == effectiveSelected },
                             vodAccounts = accounts.filter { it.id in selectedVod },
+                            liveAccounts = accounts.filter { it.id in selectedLive },
                         )
                     }
+                    val effectiveVodOrder = _uiState.value.vodAccountOrder.ifEmpty { remembered.vodAccountOrder }
+                    val effectiveLiveOrder = _uiState.value.liveAccountOrder.ifEmpty { remembered.liveAccountOrder }
                     _uiState.update {
                         it.copy(
                             accounts = accounts,
                             hasConfiguredAccounts = hasConfiguredAccounts,
-                            selectedAccountId = selected,
+                            selectedAccountId = effectiveSelected,
                             selectedVodAccountIds = selectedVod,
+                            selectedLiveAccountIds = selectedLive,
+                            vodAccountOrder = effectiveVodOrder,
+                            liveAccountOrder = effectiveLiveOrder,
                             section = section,
                         )
                     }
@@ -583,8 +628,43 @@ class XtreamHubViewModel @Inject constructor(
                 if (current.section == XtreamSection.LIVE) {
                     _uiState.update { it.copy(selectedVodAccountIds = valid) }
                 } else {
-                    selectVodAccountsInternal(valid, persist = false)
+                    selectVodAccountsInternal(valid, orderedIds = null, persist = false)
                 }
+            }
+        }
+        // Keep multi-playlist Live TV selection synchronized across split screens.
+        viewModelScope.launch {
+            selectionStore.selectedLiveAccountIds.collect { sharedLiveIds ->
+                if (sharedLiveIds.isEmpty()) return@collect
+                val current = _uiState.value
+                val valid = current.liveEligibleAccounts.filter { it.id in sharedLiveIds }.map { it.id }.toSet()
+                if (valid.isEmpty() || valid == current.selectedLiveAccountIds) return@collect
+                if (current.section == XtreamSection.LIVE) {
+                    selectLiveAccountsInternal(valid, orderedIds = null, persist = false)
+                } else {
+                    _uiState.update { it.copy(selectedLiveAccountIds = valid) }
+                }
+            }
+        }
+        // Keep per-section playlist orders synchronized across split screens.
+        viewModelScope.launch {
+            selectionStore.selectedVodAccountOrder.collect { sharedOrder ->
+                if (sharedOrder.isEmpty()) return@collect
+                val current = _uiState.value
+                if (sharedOrder == current.vodAccountOrder) return@collect
+                if (current.section == XtreamSection.LIVE) {
+                    _uiState.update { it.copy(vodAccountOrder = sharedOrder) }
+                } else {
+                    selectVodAccountsInternal(current.activeVodAccounts.map { it.id }.toSet(), orderedIds = sharedOrder, persist = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            selectionStore.selectedLiveAccountOrder.collect { sharedOrder ->
+                if (sharedOrder.isEmpty()) return@collect
+                val current = _uiState.value
+                if (sharedOrder == current.liveAccountOrder) return@collect
+                _uiState.update { it.copy(liveAccountOrder = sharedOrder) }
             }
         }
     }
@@ -593,22 +673,79 @@ class XtreamHubViewModel @Inject constructor(
         selectAccountInternal(accountId, persist = true)
     }
 
-    /** Selects one or more playlists to browse together in Movies & Series. */
-    fun selectVodAccounts(accountIds: Set<String>) {
-        selectVodAccountsInternal(accountIds, persist = true)
+    /** Selects one or more playlists (and optional display order) to browse together in Movies & Series. */
+    fun selectVodAccounts(accountIds: Set<String>, orderedIds: List<String>? = null) {
+        selectVodAccountsInternal(accountIds, orderedIds = orderedIds, persist = true)
     }
 
-    private fun selectVodAccountsInternal(accountIds: Set<String>, persist: Boolean) {
+    /** Selects one or more playlists (and optional display order) to display in Live TV. */
+    fun selectLiveAccounts(accountIds: Set<String>, orderedIds: List<String>? = null) {
+        selectLiveAccountsInternal(accountIds, orderedIds = orderedIds, persist = true)
+    }
+
+    private fun selectLiveAccountsInternal(accountIds: Set<String>, orderedIds: List<String>?, persist: Boolean) {
         val current = _uiState.value
-        val orderedValid = current.accounts.filter { it.id in accountIds }
+        val nextOrder = orderedIds?.takeIf { it.isNotEmpty() } ?: current.liveAccountOrder
+        val eligible = orderAccountsByIds(current.liveEligibleAccounts.ifEmpty { current.accounts }, nextOrder)
+        val orderedValid = eligible.filter { it.id in accountIds }
+        if (orderedValid.isEmpty()) return
+        val validIds = orderedValid.map { it.id }.toSet()
+        val currentIds = current.activeLiveAccounts.map { it.id }.toSet()
+        val orderChanged = nextOrder != current.liveAccountOrder
+        if (!orderChanged && validIds == currentIds && validIds == current.selectedLiveAccountIds && current.selectedAccountId in validIds) {
+            return
+        }
+        val nextPrimaryAccountId = if (current.selectedAccountId in validIds) {
+            current.selectedAccountId
+        } else {
+            orderedValid.first().id
+        }
+        val primaryChanged = nextPrimaryAccountId != current.selectedAccountId
+        if (primaryChanged && nextPrimaryAccountId != null) {
+            com.nuvio.tv.core.iptv.stalker.StalkerPlaybackTraffic.onProviderSwitched()
+            posterEnricher.onProviderSwitched(nextPrimaryAccountId)
+        }
+        val nextPrimaryAcc = current.accounts.firstOrNull { it.id == nextPrimaryAccountId }
+        val nextSection = fixedSection ?: coerceSection(
+            current = current.section,
+            liveAcc = nextPrimaryAcc,
+            vodAccounts = current.activeVodAccounts,
+            liveAccounts = orderedValid,
+        )
+        _uiState.update {
+            it.copy(
+                selectedAccountId = nextPrimaryAccountId,
+                selectedLiveAccountIds = validIds,
+                liveAccountOrder = nextOrder,
+                section = nextSection,
+            )
+        }
+        if (persist) {
+            viewModelScope.launch {
+                selectionStore.saveLiveAccounts(validIds)
+                if (orderedIds != null) {
+                    selectionStore.saveLiveAccountOrder(nextOrder)
+                }
+            }
+            if (primaryChanged || validIds.size == 1) {
+                rememberSelection()
+            }
+        }
+    }
+
+    private fun selectVodAccountsInternal(accountIds: Set<String>, orderedIds: List<String>?, persist: Boolean) {
+        val current = _uiState.value
+        val nextOrder = orderedIds?.takeIf { it.isNotEmpty() } ?: current.vodAccountOrder
+        val orderedValid = orderAccountsByIds(current.accounts, nextOrder).filter { it.id in accountIds }
         if (orderedValid.isEmpty()) return
         val validIds = orderedValid.map { it.id }.toSet()
         if (current.section == XtreamSection.LIVE) {
-            selectAccountInternal(orderedValid.first().id, persist)
+            selectLiveAccountsInternal(validIds, orderedIds = orderedIds, persist = persist)
             return
         }
         val currentIds = current.activeVodAccounts.map { it.id }.toSet()
-        if (validIds == currentIds && validIds == current.selectedVodAccountIds) return
+        val orderChanged = nextOrder != current.vodAccountOrder
+        if (!orderChanged && validIds == currentIds && validIds == current.selectedVodAccountIds) return
 
         com.nuvio.tv.core.iptv.stalker.StalkerPlaybackTraffic.onProviderSwitched()
         if (orderedValid.size == 1) {
@@ -623,6 +760,7 @@ class XtreamHubViewModel @Inject constructor(
             current = current.section,
             liveAcc = current.accounts.firstOrNull { it.id == nextPrimaryAccountId },
             vodAccounts = orderedValid,
+            liveAccounts = current.activeLiveAccounts,
         )
         vodSearchJob?.cancel()
         vodSearchJob = null
@@ -631,6 +769,7 @@ class XtreamHubViewModel @Inject constructor(
             it.copy(
                 selectedAccountId = nextPrimaryAccountId,
                 selectedVodAccountIds = validIds,
+                vodAccountOrder = nextOrder,
                 section = nextSection,
                 categories = emptyList(),
                 categoryAccountIds = emptyMap(),
@@ -646,6 +785,9 @@ class XtreamHubViewModel @Inject constructor(
         if (persist) {
             viewModelScope.launch {
                 selectionStore.saveVodAccounts(validIds)
+                if (orderedIds != null) {
+                    selectionStore.saveVodAccountOrder(nextOrder)
+                }
             }
             if (validIds.size == 1) {
                 rememberSelection()
@@ -657,7 +799,11 @@ class XtreamHubViewModel @Inject constructor(
     private fun selectAccountInternal(accountId: String, persist: Boolean) {
         val current = _uiState.value
         val syncVodToSingle = current.section != XtreamSection.LIVE || current.selectedVodAccountIds.size <= 1
-        if (accountId == current.selectedAccountId && (!syncVodToSingle || current.selectedVodAccountIds == setOf(accountId))) {
+        val syncLiveToSingle = current.selectedLiveAccountIds.size <= 1
+        if (accountId == current.selectedAccountId &&
+            (!syncVodToSingle || current.selectedVodAccountIds == setOf(accountId)) &&
+            (!syncLiveToSingle || current.selectedLiveAccountIds == setOf(accountId))
+        ) {
             return
         }
         // Whatever browse work the OLD provider still has queued belongs to a screen the user just
@@ -668,8 +814,14 @@ class XtreamHubViewModel @Inject constructor(
         posterEnricher.onProviderSwitched(accountId)
         val nextVodIds = if (syncVodToSingle) setOf(accountId) else current.selectedVodAccountIds
         val nextPrimaryAcc = current.accounts.firstOrNull { it.id == accountId }
+        val nextLiveIds = if (syncLiveToSingle && nextPrimaryAcc?.typeEnabled(XtreamAccount.TYPE_LIVE) == true) {
+            setOf(accountId)
+        } else {
+            current.selectedLiveAccountIds
+        }
         val nextVodAccounts = current.accounts.filter { it.id in nextVodIds }
-        val section = fixedSection ?: coerceSection(current.section, nextPrimaryAcc, nextVodAccounts)
+        val nextLiveAccounts = current.accounts.filter { it.id in nextLiveIds }
+        val section = fixedSection ?: coerceSection(current.section, nextPrimaryAcc, nextVodAccounts, nextLiveAccounts)
         vodSearchJob?.cancel()
         vodSearchJob = null
         clearFocusedHero()
@@ -677,6 +829,7 @@ class XtreamHubViewModel @Inject constructor(
             it.copy(
                 selectedAccountId = accountId,
                 selectedVodAccountIds = nextVodIds,
+                selectedLiveAccountIds = nextLiveIds,
                 section = section,
                 categories = emptyList(),
                 categoryAccountIds = emptyMap(),
@@ -693,6 +846,9 @@ class XtreamHubViewModel @Inject constructor(
             rememberSelection()
             if (syncVodToSingle && current.section != XtreamSection.LIVE) {
                 viewModelScope.launch { selectionStore.saveVodAccounts(nextVodIds) }
+            }
+            if (syncLiveToSingle && current.section == XtreamSection.LIVE && nextLiveIds.isNotEmpty()) {
+                viewModelScope.launch { selectionStore.saveLiveAccounts(nextLiveIds) }
             }
         }
         loadCategories()
@@ -1342,9 +1498,11 @@ class XtreamHubViewModel @Inject constructor(
         current: XtreamSection,
         liveAcc: XtreamAccount?,
         vodAccounts: List<XtreamAccount> = listOfNotNull(liveAcc),
+        liveAccounts: List<XtreamAccount> = listOfNotNull(liveAcc),
     ): XtreamSection {
         fun sectionEnabled(section: XtreamSection): Boolean = when (section) {
-            XtreamSection.LIVE -> liveAcc == null || liveAcc.typeEnabled(section.typeKey)
+            XtreamSection.LIVE ->
+                liveAccounts.isEmpty() || liveAccounts.any { it.typeEnabled(section.typeKey) }
             XtreamSection.MOVIES, XtreamSection.SERIES ->
                 vodAccounts.isEmpty() || vodAccounts.any { it.typeEnabled(section.typeKey) }
         }

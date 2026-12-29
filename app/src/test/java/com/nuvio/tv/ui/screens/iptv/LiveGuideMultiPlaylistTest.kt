@@ -258,4 +258,32 @@ class LiveGuideMultiPlaylistTest {
         val betaSection = vm.uiState.value.playlistSections.first { it.accountId == accountB.id }
         assertTrue(betaSection.categories.any { it.id == "20" && it.name == "Docs B" })
     }
+
+    @Test
+    fun `setVisibleAccountIds displays only selected 2 of 3 playlists and collapses when 1 selected`() = runTest(main.dispatcher) {
+        val accountC = XtreamAccount(
+            id = "http://gamma.invalid|u",
+            name = "Playlist C",
+            baseUrl = "http://gamma.invalid",
+            username = "u",
+            password = "p",
+        )
+        val vm = guide(listOf(accountA, accountB, accountC))
+        vm.setVisibleAccountIds(setOf(accountA.id, accountB.id))
+        vm.setAccount(accountA)
+        settle(vm) { it.channelsLoad == LoadStatus.Loaded }
+
+        // Only the 2 checked playlists appear; Playlist C is hidden.
+        assertEquals(listOf(accountA.id, accountB.id), vm.uiState.value.playlistSections.map { it.accountId })
+
+        // Choosing only 1 playlist collapses back to the standard single-playlist flat sidebar.
+        vm.setVisibleAccountIds(setOf(accountA.id))
+        runCurrent()
+        assertTrue(vm.uiState.value.playlistSections.isEmpty())
+
+        // Re-selecting all 3 in custom order (C, B, A) displays collapsible blocks in that exact order.
+        vm.setVisibleAccountIds(listOf(accountC.id, accountB.id, accountA.id))
+        runCurrent()
+        assertEquals(listOf(accountC.id, accountB.id, accountA.id), vm.uiState.value.playlistSections.map { it.accountId })
+    }
 }
