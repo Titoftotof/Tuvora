@@ -10,6 +10,7 @@ import com.nuvio.tv.data.remote.dto.mdblist.MDBListMediaRatingDto
 import com.nuvio.tv.data.remote.dto.mdblist.MDBListMediaResponseDto
 import com.nuvio.tv.domain.model.MDBListSettings
 import com.nuvio.tv.domain.model.Meta
+import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.RottenTomatoesStatus
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -305,6 +306,46 @@ class MDBListRepositoryTest {
         assertEquals(8.3, result?.imdb)
         assertEquals(79.0, result?.tmdb)
         coVerify(exactly = 1) { api.getMedia("tmdb", "show", "1396", "test-key", "keyword") }
+    }
+
+    @Test
+    fun `172 IPTV movies share one POST without collecting the settings store again`() = runTest {
+        val store = mockk<MDBListSettingsDataStore>()
+        val client = MdbListRatingsClient(
+            api, account.api, account.store, Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        )
+        val repo = MDBListRepository(client, store, mockk(), MdbListRatingsLoader(client, scope = backgroundScope))
+        val movies = (1..172).map { TmdbPosterLookup("movie:$it", it, "movie") }
+        coEvery { api.getMediaBatch("tmdb", "movie", "test-key", any()) } returns
+            Response.success((172 downTo 1).map { media.copy(ids = mapOf("tmdb" to it.toDouble())) })
+
+        val results = repo.getPosterRatingsForTmdbBatch(movies + movies.first(), imdbSettings)
+        assertEquals(172, results.size)
+        assertTrue(results.values.all { it.imdb == 8.1 })
+        coVerify(exactly = 1) { api.getMediaBatch("tmdb", "movie", "test-key", match { it.ids.size == 172 }) }
+        coVerify(exactly = 0) { api.getMedia(any(), any(), any(), any(), any()) }
+        io.mockk.verify(exactly = 0) { store.settings }
+    }
+
+    @Test
+    fun `home maps duplicate provider ids to every poster and keeps failures retryable`() = runTest {
+        val repo = repository(imdbSettings)
+        fun preview(key: String, tmdb: Int): MetaPreview = mockk {
+            every { id } returns key
+            every { apiType } returns "movie"
+            every { imdbId } returns null
+            every { tmdbId } returns tmdb
+        }
+        val items = listOf(preview("a", 1), preview("b", 2), preview("c", 1))
+        coEvery { api.getMediaBatch("tmdb", "movie", "test-key", any()) } throws IOException()
+        assertTrue(repo.getPosterRatingsForPreviews(items, imdbSettings).isEmpty())
+        coEvery { api.getMediaBatch("tmdb", "movie", "test-key", any()) } returns
+            Response.success(listOf(media.copy(ids = mapOf("tmdb" to 1))))
+        val results = repo.getPosterRatingsForPreviews(items, imdbSettings)
+        assertEquals(8.1, results["a"]?.imdb)
+        assertEquals(results["a"], results["c"])
+        assertTrue(requireNotNull(results["b"]).isEmpty())
+        coVerify(exactly = 2) { api.getMediaBatch(any(), any(), any(), match { it.ids == listOf("1", "2") }) }
     }
 
     private fun TestScope.repository(initialSettings: MDBListSettings = settings): MDBListRepository {

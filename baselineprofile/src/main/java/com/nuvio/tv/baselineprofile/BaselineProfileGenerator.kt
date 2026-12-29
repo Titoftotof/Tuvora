@@ -21,7 +21,7 @@ class BaselineProfileGenerator {
 
     @Test
     fun generate() {
-        val targetPackage = "com.tuvora.tv"
+        val targetPackage = resolveBenchmarkTargetPackage("com.tuvora.tv")
         rule.collect(
             packageName = targetPackage,
             includeInStartupProfile = true

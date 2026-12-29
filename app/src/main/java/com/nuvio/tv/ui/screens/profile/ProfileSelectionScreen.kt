@@ -81,7 +81,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.runtime.State
+import com.nuvio.tv.ui.theme.NuvioFocusRingStyle
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
@@ -822,14 +825,6 @@ private fun ProfileSelectionBackground(
         animationSpec = tween(durationMillis = 520),
         label = "focusedAvatarColor"
     )
-    // Use fixed dark colors so the gradient is consistent.
-    // Otherwise, profile selector and splash screen needs to know about user template
-    val baseBg = Color(0xFF121212)
-    val baseBgElevated = Color(0xFF1E1E1E)
-    val gradientTop = lerp(baseBgElevated, animatedAvatarColor, 0.06f)
-    val gradientMid = lerp(baseBg, animatedAvatarColor, 0.025f)
-    val halfFadeStrong = animatedAvatarColor.copy(alpha = 0.04f)
-    val halfFadeSoft = animatedAvatarColor.copy(alpha = 0.01f)
 
     AnimatedContent(
         targetState = profileBackground,
@@ -861,26 +856,20 @@ private fun ProfileSelectionBackground(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .background(
-                            brush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to gradientTop,
-                                    0.42f to gradientMid,
-                                    1f to baseBg
-                                )
-                            )
-                        )
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    0f to halfFadeStrong,
-                                    0.45f to halfFadeSoft,
-                                    0.72f to Color.Transparent,
-                                    1f to Color.Transparent
-                                )
-                            )
-                        )
+                        .drawBehind {
+                            val tint = animatedAvatarColor
+                            drawRect(Brush.verticalGradient(
+                                0f to lerp(Color(0xFF1E1E1E), tint, 0.06f),
+                                0.42f to lerp(Color(0xFF121212), tint, 0.025f),
+                                1f to Color(0xFF121212)
+                            ))
+                            drawRect(Brush.horizontalGradient(
+                                0f to tint.copy(alpha = 0.04f),
+                                0.45f to tint.copy(alpha = 0.01f),
+                                0.72f to Color.Transparent,
+                                1f to Color.Transparent
+                            ))
+                        }
                 )
             }
         }
@@ -1072,7 +1061,7 @@ private fun ProfileCard(
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
     val interactionSource = remember { MutableInteractionSource() }
-    val focusProgress by animateFloatAsState(
+    val focusProgress = animateFloatAsState(
         targetValue = if (isFocused) 1f else 0f,
         animationSpec = tween(durationMillis = 210, easing = ProfileCardFocusEasing),
         label = "profileFocusProgress"
@@ -1082,24 +1071,8 @@ private fun ProfileCard(
             createFocusRingStyle(ThemeColors.getColorPalette(it))
         }
     }
-    val itemScale = 1f + (0.04f * focusProgress)
-    val avatarSize = androidx.compose.ui.unit.lerp(
-        if (compact) ProfileSelectionSpacing.CompactAvatarSize else 96.dp,
-        if (compact) ProfileSelectionSpacing.CompactFocusedAvatarSize else 102.dp,
-        focusProgress
-    )
-    val outerAvatarSize = androidx.compose.ui.unit.lerp(
-        if (compact) ProfileSelectionSpacing.CompactOuterAvatarSize else 114.dp,
-        if (compact) ProfileSelectionSpacing.CompactFocusedOuterAvatarSize else 122.dp,
-        focusProgress
-    )
-    val ringWidth = androidx.compose.ui.unit.lerp(NuvioTheme.spacing.hairline, 3.dp, focusProgress)
-    val nameColor = lerp(
-        NuvioTheme.colors.TextSecondary,
-        NuvioTheme.colors.TextPrimary,
-        focusProgress
-    )
-    val nameWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium
+    val avatarSize = if (compact) ProfileSelectionSpacing.CompactFocusedAvatarSize else 102.dp
+    val idleSize = if (compact) ProfileSelectionSpacing.CompactAvatarSize else 96.dp
 
     Column(
         modifier = Modifier
@@ -1108,8 +1081,8 @@ private fun ProfileCard(
                 else ProfileSelectionSpacing.CardWidth
             )
             .graphicsLayer {
-                scaleX = itemScale
-                scaleY = itemScale
+                scaleX = 1f + 0.04f * focusProgress.value
+                scaleY = scaleX
             }
             .focusRequester(focusRequester)
             .onFocusChanged {
@@ -1164,24 +1137,20 @@ private fun ProfileCard(
             contentAlignment = Alignment.Center
         ) {
             Box(
-                modifier = Modifier
-                    .size(outerAvatarSize)
-                    .clip(CircleShape)
-                    .border(
-                        width = NuvioTheme.spacing.hairline,
-                        color = NuvioTheme.colors.Border.copy(alpha = 0.75f),
-                        shape = CircleShape
-                    )
-                    .border(
-                        border = (profileFocusRing ?: NuvioTheme.focusRing).border(ringWidth, focusProgress),
-                        shape = CircleShape
-                    ),
+                modifier = Modifier.profileRing(
+                    compact, focusProgress, profileFocusRing ?: NuvioTheme.focusRing, add = false
+                ),
                 contentAlignment = Alignment.Center
             ) {
                 ProfileAvatarCircle(
                     name = profile.name,
                     colorHex = profile.avatarColorHex,
                     size = avatarSize,
+                    modifier = Modifier.graphicsLayer {
+                        val scale = idleSize / avatarSize + (1f - idleSize / avatarSize) * focusProgress.value
+                        scaleX = scale
+                        scaleY = scale
+                    },
                     avatarImageUrl = avatarImageUrl
                 )
             }
@@ -1219,18 +1188,7 @@ private fun ProfileCard(
             )
         )
 
-        Text(
-            text = profile.name,
-            style = MaterialTheme.typography.labelLarge.copy(
-                textDirection = profile.name.contentTextDirection()
-            ),
-            color = nameColor,
-            fontSize = if (compact) 15.sp else 17.sp,
-            fontWeight = nameWeight,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        ProfileCardLabel(profile.name, compact, isFocused, focusProgress)
 
         Spacer(modifier = Modifier.height(ProfileSelectionSpacing.NameToMeta))
 
@@ -1251,6 +1209,53 @@ private fun ProfileCard(
     }
 }
 
+// Keep avatar constraints stable so Coil and text layout never chase the focus animation.
+@Composable
+private fun Modifier.profileRing(
+    compact: Boolean,
+    progress: State<Float>,
+    ring: NuvioFocusRingStyle,
+    add: Boolean
+): Modifier {
+    val idle = if (compact) ProfileSelectionSpacing.CompactOuterAvatarSize else 114.dp
+    val expanded = if (compact) ProfileSelectionSpacing.CompactFocusedOuterAvatarSize else 122.dp
+    val hairline = NuvioTheme.spacing.hairline
+    val outline = NuvioTheme.colors.Border.copy(alpha = if (add) 0.5f else 0.75f)
+    val brush = ring.brush()
+    return size(expanded).drawBehind {
+        val fraction = progress.value
+        val radius = androidx.compose.ui.unit.lerp(idle, expanded, fraction).toPx() / 2f
+        val thin = hairline.toPx()
+        if (add) drawCircle(Color.White.copy(alpha = 0.06f * (1f + fraction)), radius)
+        drawCircle(outline, radius - thin / 2f, style = Stroke(thin))
+        if (fraction > 0f) {
+            val width = androidx.compose.ui.unit.lerp(hairline, 3.dp, fraction).toPx()
+            drawCircle(brush, radius - width / 2f, alpha = fraction, style = Stroke(width))
+        }
+    }
+}
+
+@Composable
+private fun ProfileCardLabel(
+    name: String,
+    compact: Boolean,
+    focused: Boolean,
+    progress: State<Float>,
+    add: Boolean = false
+) {
+    val idle = if (add) NuvioTheme.colors.TextTertiary else NuvioTheme.colors.TextSecondary
+    Text(
+        text = name,
+        style = MaterialTheme.typography.labelLarge.copy(textDirection = name.contentTextDirection()),
+        color = lerp(idle, NuvioTheme.colors.TextPrimary, progress.value),
+        fontSize = if (compact) 15.sp else 17.sp,
+        fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 private fun parseProfileColor(colorHex: String): Color {
     return runCatching { Color(android.graphics.Color.parseColor(colorHex)) }
         .getOrDefault(NuvioPrimitives.blue500)
@@ -1265,33 +1270,12 @@ private fun AddProfileCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-    val focusProgress by animateFloatAsState(
+    val focusProgress = animateFloatAsState(
         targetValue = if (isFocused) 1f else 0f,
         animationSpec = tween(durationMillis = 210, easing = ProfileCardFocusEasing),
         label = "addFocusProgress"
     )
-    val itemScale = 1f + (0.04f * focusProgress)
-    val outerAvatarSize = androidx.compose.ui.unit.lerp(
-        if (compact) ProfileSelectionSpacing.CompactOuterAvatarSize else 114.dp,
-        if (compact) ProfileSelectionSpacing.CompactFocusedOuterAvatarSize else 122.dp,
-        focusProgress
-    )
-    val ringWidth = androidx.compose.ui.unit.lerp(NuvioTheme.spacing.hairline, 3.dp, focusProgress)
-    val nameColor = lerp(
-        NuvioTheme.colors.TextTertiary,
-        NuvioTheme.colors.TextPrimary,
-        focusProgress
-    )
-    val plusColor = lerp(
-        NuvioTheme.colors.TextTertiary,
-        Color.White,
-        focusProgress
-    )
-    val addBackgroundColor = lerp(
-        Color.White.copy(alpha = 0.06f),
-        Color.White.copy(alpha = 0.12f),
-        focusProgress
-    )
+    val idlePlus = NuvioTheme.colors.TextTertiary
 
     Column(
         modifier = Modifier
@@ -1300,8 +1284,8 @@ private fun AddProfileCard(
                 else ProfileSelectionSpacing.CardWidth
             )
             .graphicsLayer {
-                scaleX = itemScale
-                scaleY = itemScale
+                scaleX = 1f + 0.04f * focusProgress.value
+                scaleY = scaleX
             }
             .focusRequester(focusRequester)
             .onFocusChanged {
@@ -1328,40 +1312,19 @@ private fun AddProfileCard(
             contentAlignment = Alignment.Center
         ) {
             Box(
-                modifier = Modifier
-                    .size(outerAvatarSize)
-                    .clip(CircleShape)
-                    .border(
-                        width = NuvioTheme.spacing.hairline,
-                        color = NuvioTheme.colors.Border.copy(alpha = 0.5f),
-                        shape = CircleShape
-                    )
-                    .border(
-                        border = NuvioTheme.focusRing.border(ringWidth, focusProgress),
-                        shape = CircleShape
-                    )
-                    .background(addBackgroundColor, CircleShape),
+                modifier = Modifier.profileRing(compact, focusProgress, NuvioTheme.focusRing, add = true),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier.size(if (compact) 30.dp else 34.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(if (compact) 22.dp else 26.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(plusColor)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(if (compact) 22.dp else 26.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(plusColor)
-                    )
-                }
+                Box(Modifier.size(if (compact) 22.dp else 26.dp).drawBehind {
+                    val tint = lerp(idlePlus, Color.White, focusProgress.value)
+                    val thickness = 3.dp.toPx()
+                    val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    val half = (size.width - thickness) / 2f
+                    val horizontal = androidx.compose.ui.geometry.Offset(half, 0f)
+                    val vertical = androidx.compose.ui.geometry.Offset(0f, half)
+                    drawLine(tint, center - horizontal, center + horizontal, thickness, cap)
+                    drawLine(tint, center - vertical, center + vertical, thickness, cap)
+                })
             }
         }
 
@@ -1372,15 +1335,7 @@ private fun AddProfileCard(
             )
         )
 
-        Text(
-            text = stringResource(R.string.profile_add_new),
-            color = nameColor,
-            fontSize = if (compact) 15.sp else 17.sp,
-            fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        ProfileCardLabel(stringResource(R.string.profile_add_new), compact, isFocused, focusProgress, add = true)
 
         Spacer(modifier = Modifier.height(ProfileSelectionSpacing.NameToMeta))
         Box(modifier = Modifier.height(ProfileSelectionSpacing.MetaSlotHeight))

@@ -142,8 +142,12 @@ class ServerCatalogViewModelTest {
         val enabledSettings = MDBListSettings(enabled = true, apiKey = "key")
         val mdbRepo = mockk<MDBListRepository> {
             every { isAvailable(enabledSettings) } returns true
-            coEvery { getPosterRatingsForMeta(any(), "xtream:acct:vod:1", any()) } returns MDBListRatings(imdb = 7.9, tmdb = 76.0)
-            coEvery { getPosterRatingsForMeta(any(), "xtream:acct:vod:2", any()) } returns MDBListRatings(imdb = 8.3, tmdb = 81.0)
+            coEvery { getPosterRatingsForPreviews(any(), enabledSettings) } coAnswers {
+                firstArg<List<MetaPreview>>().associate { item ->
+                    item.id to if (item.id.endsWith(":1")) MDBListRatings(imdb = 7.9, tmdb = 76.0)
+                    else MDBListRatings(imdb = 8.3, tmdb = 81.0)
+                }
+            }
         }
 
         val vm = ServerCatalogViewModel(
@@ -169,7 +173,7 @@ class ServerCatalogViewModelTest {
         assertEquals(7.9f, allItems[0].posterImdbRating)
         assertEquals(8.3f, allItems[1].posterImdbRating)
         assertEquals(8.1f, allItems[1].posterTmdbRating)
-        coVerify(exactly = 1) { mdbRepo.getPosterRatingsForMeta(any(), "xtream:acct:vod:1", any()) }
-        coVerify(exactly = 1) { mdbRepo.getPosterRatingsForMeta(any(), "xtream:acct:vod:2", any()) }
+        coVerify(exactly = 1) { mdbRepo.getPosterRatingsForPreviews(match { it.singleOrNull()?.id == "xtream:acct:vod:1" }, enabledSettings) }
+        coVerify(exactly = 1) { mdbRepo.getPosterRatingsForPreviews(match { it.singleOrNull()?.id == "xtream:acct:vod:2" }, enabledSettings) }
     }
 }

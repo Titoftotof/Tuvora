@@ -44,5 +44,13 @@ internal object MemoryTierPolicy {
         MemoryTier.HIGH -> 96L * MIB
     }
 
+    // Each retained category can grow through pagination. Leave room for the visible
+    // category and both lookahead and in-flight loads on small TV heaps.
+    fun hubCategoryLimit(tier: MemoryTier): Int = when (tier) {
+        MemoryTier.LOW -> 12
+        MemoryTier.MID -> 24
+        MemoryTier.HIGH -> 40
+    }
+
     private const val MIB = 1024L * 1024
 }

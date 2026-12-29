@@ -10,7 +10,6 @@ import com.nuvio.tv.data.mediaserver.ServerItemRef
 import com.nuvio.tv.data.repository.MDBListRepository
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.MDBListSettings
-import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PosterRatingSource
 import com.nuvio.tv.domain.model.mergeCatalogPage
@@ -21,9 +20,6 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -211,37 +207,19 @@ class ServerCatalogViewModel internal constructor(
 
         viewModelScope.launch(ioDispatcher) {
             try {
-                val results: List<Pair<String, Pair<Float?, Float?>?>> = coroutineScope {
-                    toFetch.map { item ->
-                        async(ioDispatcher) {
-                            val ratings = try {
-                                mdbListRepository.getPosterRatingsForMeta(
-                                    meta = item.toMdbMeta(),
-                                    fallbackItemId = item.id,
-                                    fallbackItemType = item.apiType
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            }
-                            val pair = ratings?.let {
-                                val imdb = PosterRatingSource.normalizeImdbScore(it.imdb)
-                                val tmdb = PosterRatingSource.normalizeTmdbScore(it.tmdb)
-                                if (imdb != null || tmdb != null) imdb to tmdb else null
-                            }
-                            item.id to pair
-                        }
-                    }.awaitAll()
-                }
-
+                val settings = currentMdbListSettings
+                val results = mdbListRepository.getPosterRatingsForPreviews(toFetch, settings)
+                if (settings != currentMdbListSettings || profileManager.activeProfileId.value != profileId) return@launch
                 val resolved = HashMap<String, Pair<Float?, Float?>>()
-                for ((itemId, pair) in results) {
-                    if (pair != null) {
-                        posterRatingCache[itemId] = pair
-                        resolved[itemId] = pair
+                for ((key, ratings) in results) {
+                    val imdb = PosterRatingSource.normalizeImdbScore(ratings.imdb)
+                    val tmdb = PosterRatingSource.normalizeTmdbScore(ratings.tmdb)
+                    if (imdb != null || tmdb != null) {
+                        val pair = imdb to tmdb
+                        posterRatingCache[key] = pair
+                        resolved[key] = pair
                     } else {
-                        posterRatingNegativeIds.add(itemId)
+                        posterRatingNegativeIds.add(key)
                     }
                 }
                 if (resolved.isNotEmpty() && profileManager.activeProfileId.value == profileId) {
@@ -271,29 +249,6 @@ class ServerCatalogViewModel internal constructor(
         }
     }
 
-    private fun MetaPreview.toMdbMeta(): Meta = Meta(
-        id = id,
-        type = type,
-        name = name,
-        poster = poster,
-        posterShape = posterShape,
-        background = background,
-        logo = logo,
-        description = description,
-        releaseInfo = releaseInfo,
-        imdbRating = imdbRating,
-        genres = genres,
-        runtime = runtime,
-        director = director,
-        cast = emptyList(),
-        videos = emptyList(),
-        country = country,
-        awards = null,
-        language = language,
-        links = links,
-        imdbId = imdbId,
-        tmdbId = tmdbId
-    )
 
     private suspend fun loadOrNull(block: suspend () -> CatalogRow?): CatalogRow? =
         try {

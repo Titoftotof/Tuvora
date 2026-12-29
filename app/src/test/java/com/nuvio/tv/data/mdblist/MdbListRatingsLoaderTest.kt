@@ -21,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Response
 import java.io.IOException
 
@@ -195,6 +196,35 @@ class MdbListRatingsLoaderTest {
 
         assertEquals(7.2, loader.getRatings("movie", "tt1", requireNotNull(client.credential("")))?.imdb)
         assertEquals(2, harness.engine.requests.size)
+    }
+
+    @Test
+    fun `429 blocks remaining chunks and later pages for this key only until retry`() = runTest {
+        val loader = loader()
+        val refs = (1..405).map { MdbListMediaRef("imdb", "tt$it", "movie") }
+        coEvery { api.getMediaBatch(any(), any(), "test-key", any()) } throws
+            MdbListApiException(429, retryAtEpochMs = 90_000L)
+        assertTrue(loader.getRatingsBatch(refs, credential).isEmpty())
+        now = 89_999L
+        assertNull(loader.getRatings("movie", "tt1", credential))
+        assertEquals(8.1, loader.getRatings("movie", "tt1", MdbListRatingsCredential.ApiKey("other"))?.imdb)
+        coVerify(exactly = 1) { api.getMediaBatch(any(), any(), "test-key", any()) }
+        coVerify(exactly = 0) { api.getMedia(any(), any(), any(), "test-key", any()) }
+        now = 90_000L
+        assertEquals(8.1, loader.getRatings("movie", "tt1", credential)?.imdb)
+    }
+
+    @Test
+    fun `plain API key HTTP 429 pauses requests for one minute without headers`() = runTest {
+        val loader = loader()
+        coEvery { api.getMedia(any(), any(), "tt1", any(), any()) } returns
+            Response.error(429, "limited".toResponseBody())
+        assertNull(loader.getRatings("movie", "tt1", credential))
+        now = 59_999L
+        assertNull(loader.getRatings("movie", "tt2", credential))
+        now++
+        assertEquals(8.1, loader.getRatings("movie", "tt2", credential)?.imdb)
+        coVerify(exactly = 2) { api.getMedia(any(), any(), any(), any(), any()) }
     }
 
     private fun TestScope.loader() = MdbListRatingsLoader(client, scope = backgroundScope) { now }

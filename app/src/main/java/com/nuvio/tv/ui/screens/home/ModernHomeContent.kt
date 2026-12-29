@@ -703,17 +703,17 @@ fun ModernHomeContent(
             val posterCardCornerRadius = remember(uiState.posterCardCornerRadiusDp) { uiState.posterCardCornerRadiusDp.dp }
             val rowHorizontalPadding = 52.dp
 
-            val activeCarouselItemState = remember(carouselRows, rowByKey) {
+            val activeCarouselItemState = remember(activeRowState, clampedActiveItemIndexState) {
                 derivedStateOf {
-                    val activeKey = activeRowKey.value
-                    val row = if (activeKey == null) null
-                    else rowByKey[activeKey]
-                    
-                    val index = activeItemIndex.intValue
-                    val clampedIdx = row?.let {
-                        index.coerceIn(0, (it.items.size - 1).coerceAtLeast(0))
-                    } ?: 0
-                    row?.items?.getOrNull(clampedIdx)
+                    activeRowState.value?.items?.getOrNull(clampedActiveItemIndexState.value)
+                }
+            }
+            // The fallback belongs to the row, not to the focused card.
+            val rowBackdrop = remember(activeRowState) {
+                derivedStateOf {
+                    activeRowState.value?.items?.list?.firstNotNullOfOrNull { item ->
+                        item.heroPreview.backdrop?.takeIf { it.isNotBlank() }
+                    }
                 }
             }
 
@@ -769,11 +769,7 @@ fun ModernHomeContent(
                     val effectiveEnrichmentActive = activeCarouselItem == null || enrichmentActive ||
                         (enrichedHero == null && activeItemId != null && heroEnrichmentEnabled && !enrichmentFailed)
                     
-                    val activeRowKeyVal = activeRowKey.value
-                    val activeRow = activeRowKeyVal?.let { rowByKey[it] }
-                    val activeRowFallbackBackdrop = activeRow?.items?.list?.firstNotNullOfOrNull { item ->
-                        item.heroPreview.backdrop?.takeIf { it.isNotBlank() }
-                    }
+                    val activeRowFallbackBackdrop = rowBackdrop.value
 
                     // A portrait poster is never stretched across the hero (IPTV movies ship one
                     // when the panel has no panorama): those keep the dark hero instead.
@@ -932,20 +928,19 @@ fun ModernHomeContent(
             }
             val stableHeroSceneStateRef = remember { mutableStateOf<ModernHeroSceneState?>(null) }
 
-            LaunchedEffect(Unit) {
+            // Observe the latest scene after catalog updates. While a settled preview is
+            // pinned during vertical movement, skip resolving previews for intermediate rows.
+            val latestLiveScene by rememberUpdatedState(liveHeroSceneState)
+            LaunchedEffect(verticalRowListState) {
                 snapshotFlow {
-                    val currentLive = liveHeroSceneState.value
-                    val isScrolling = verticalRowListState.isScrollInProgress
-                    val isRapidNav = isRapidHorizontalNav.value
                     val stable = stableHeroSceneStateRef.value
-                    val stableHasPreview = stable?.preview?.title?.isNotBlank() == true
-                    val liveHasPreview = currentLive.preview?.title?.isNotBlank() == true
-                    when {
-                        isScrolling && stableHasPreview -> stable
-                        isScrolling && !stableHasPreview && liveHasPreview -> currentLive
-                        isRapidNav -> currentLive.copy(preview = null, enrichmentActive = false)
-                        else -> currentLive
+                    if (verticalRowListState.isScrollInProgress && stable?.preview?.title?.isNotBlank() == true) {
+                        return@snapshotFlow stable
                     }
+                    val currentLive = latestLiveScene.value
+                    if (isRapidHorizontalNav.value &&
+                        !(verticalRowListState.isScrollInProgress && currentLive.preview?.title?.isNotBlank() == true)
+                    ) currentLive.copy(preview = null, enrichmentActive = false) else currentLive
                 }.collect { currentStable ->
                     if (stableHeroSceneStateRef.value != currentStable) {
                         // Skip updates where preview is blank (transient empty state from row transitions).
@@ -1008,15 +1003,14 @@ fun ModernHomeContent(
             }
 
             IsolatedReadScope {
-                currentLiveHeroSceneStateHolder.value = liveHeroSceneState.value
-                isScrollInProgressHolder.value = verticalRowListState.isScrollInProgress
+                val scrolling = verticalRowListState.isScrollInProgress
+                isScrollInProgressHolder.value = scrolling
                 isRapidHorizontalNavHolder.value = isRapidHorizontalNav.value
-
-                // Update stableRef from composition context (not inside lambda/read-only snapshot).
-                // This runs on every recomposition and captures the latest live state with real content.
-                // Only update when NOT scrolling - after scroll stops, the enrichment mechanism
-                // will gate the preview through enrichmentActive in previewProvider.
+                if (scrolling && stableHeroSceneStateRef.value?.preview?.title?.isNotBlank() == true) {
+                    return@IsolatedReadScope
+                }
                 val latestLiveForStable = liveHeroSceneState.value
+                currentLiveHeroSceneStateHolder.value = latestLiveForStable
                 if (!verticalRowListState.isScrollInProgress &&
                     !isRapidHorizontalNav.value &&
                     !latestLiveForStable.enrichmentActive
@@ -1031,12 +1025,7 @@ fun ModernHomeContent(
                 }
             }
 
-            val isFullScreenState = remember {
-                derivedStateOf { liveHeroSceneState.value.fullScreenBackdrop }
-            }
-            val isFullScreenLambda = remember {
-                { isFullScreenState.value }
-            }
+            val isFullScreenLambda = remember(fullScreenBackdrop) { { fullScreenBackdrop } }
 
             val localDensity = LocalDensity.current
             val rowsViewportHeightFraction = if (useLandscapePosters) 0.49f else 0.52f

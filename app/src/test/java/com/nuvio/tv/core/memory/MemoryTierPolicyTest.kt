@@ -14,6 +14,13 @@ import org.junit.Test
  * after the hold the tier relaxes back to base.
  */
 class MemoryTierPolicyTest {
+    @Test
+    fun hubCategoriesFollowHeapTier() {
+        assertEquals(12, MemoryTierPolicy.hubCategoryLimit(MemoryTier.LOW))
+        assertEquals(24, MemoryTierPolicy.hubCategoryLimit(MemoryTier.MID))
+        assertEquals(40, MemoryTierPolicy.hubCategoryLimit(MemoryTier.HIGH))
+    }
+
 
     @Test
     fun `android probe maps low-ram flag and memory class to tiers`() {

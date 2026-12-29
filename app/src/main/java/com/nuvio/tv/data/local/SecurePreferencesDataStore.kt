@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.core.security.SecureCredentialStore
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
@@ -48,10 +49,18 @@ internal class SecurePreferencesDataStore(
 
     private fun protects(name: String) = protectedKeys == null || name in protectedKeys
 
+    private fun needsMigration(raw: Preferences): Boolean = raw.asMap().any { (key, value) ->
+        protects(key.name) && value is String && !value.startsWith(PREFIX)
+    }
+
     override val data: Flow<Preferences> = flow {
-        // DataStore serializes this migration with all edits. A failed seal/verification leaves
-        // the original on disk, and the next collection retries rather than marking it complete.
-        delegate.updateData { raw -> encode(decode(raw), raw) }
+        // Only legacy plaintext needs a write. Recheck under the DataStore transaction
+        // so concurrent readers cannot overwrite a newer edit or skip a failed migration.
+        if (needsMigration(delegate.data.first())) {
+            delegate.updateData { raw ->
+                if (needsMigration(raw)) encode(decode(raw), raw) else raw
+            }
+        }
         delegate.data.map { decode(it) }.collect { emit(it) }
     }
 

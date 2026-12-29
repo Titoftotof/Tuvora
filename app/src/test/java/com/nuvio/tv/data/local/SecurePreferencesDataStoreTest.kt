@@ -47,6 +47,15 @@ class SecurePreferencesDataStoreTest {
         raw, credentials, profile, "mdblist_settings", setOf(secret.name)
     )
 
+    @Test fun `already sealed data needs one unseal per read without migration writes`() = runTest {
+        val secure = store()
+        secure.edit { it[secret] = "private-key" }
+        io.mockk.clearMocks(credentials, answers = false)
+        repeat(3) { assertEquals("private-key", secure.data.first()[secret]) }
+        io.mockk.coVerify(exactly = 3) { credentials.unseal(any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { credentials.seal(any(), any(), any(), any()) }
+    }
+
     @Test fun `legacy migration removes plaintext and preserves unrelated fields`() = runTest {
         raw.edit { it[secret] = "private-key"; it[other] = "future value" }
         assertEquals("private-key", store().data.first()[secret])

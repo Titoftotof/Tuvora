@@ -22,8 +22,8 @@ internal class MdbListRatingsDiskCache(
 
     private val mutex = Mutex()
     private var entries = mutableMapOf<String, Entry>()
+    @Volatile
     private var loaded = false
-    private var dirty = false
     private var writeJob: Job? = null
 
     private fun cacheFile(): File {
@@ -59,26 +59,27 @@ internal class MdbListRatingsDiskCache(
 
     suspend fun get(key: String): MDBListRatings? {
         if (!loaded) load()
-        val entry = entries[key] ?: return null
-        if (now() - entry.storedAtMs > TTL_MS) {
-            entries.remove(key)
-            return null
+        return mutex.withLock {
+            val entry = entries[key] ?: return@withLock null
+            if (now() - entry.storedAtMs > TTL_MS) {
+                entries.remove(key)
+                return@withLock null
+            }
+            entry.ratings
         }
-        return entry.ratings
     }
 
-    fun put(key: String, ratings: MDBListRatings) {
-        entries[key] = Entry(ratings, now())
-        scheduleSave()
-    }
-
-    private fun scheduleSave() {
-        dirty = true
-        writeJob?.cancel()
-        writeJob = scope.launch {
-            delay(SAVE_DEBOUNCE_MS)
-            if (!dirty) return@launch
-            persist()
+    suspend fun putAll(ratings: Map<String, MDBListRatings>) {
+        if (ratings.isEmpty()) return
+        if (!loaded) load()
+        mutex.withLock {
+            val timestamp = now()
+            ratings.forEach { (key, value) -> entries[key] = Entry(value, timestamp) }
+            writeJob?.cancel()
+            writeJob = scope.launch {
+                delay(SAVE_DEBOUNCE_MS)
+                persist()
+            }
         }
     }
 
@@ -98,7 +99,6 @@ internal class MdbListRatingsDiskCache(
                     tmp.copyTo(file, overwrite = true)
                     tmp.delete()
                 }
-                dirty = false
             } catch (_: Exception) { }
         }
     }

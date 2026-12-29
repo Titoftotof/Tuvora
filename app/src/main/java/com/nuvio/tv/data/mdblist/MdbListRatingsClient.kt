@@ -76,7 +76,16 @@ class MdbListRatingsClient @Inject constructor(
     }
 
     private fun <T> Response<T>.bodyOrThrow(): T? {
-        if (!isSuccessful) throw MdbListApiException(code())
+        if (!isSuccessful) {
+            val retryAt = if (code() == 429) {
+                val now = System.currentTimeMillis()
+                val retry = headers()["Retry-After"]?.let { retryAfterEpochMs(it, now) }
+                val reset = headers()["X-RateLimit-Reset"]?.toLongOrNull()
+                    ?.takeIf { it in 1..Long.MAX_VALUE / 1_000L }?.times(1_000L)
+                listOfNotNull(retry, reset).maxOrNull()
+            } else null
+            throw MdbListApiException(code(), retryAtEpochMs = retryAt)
+        }
         return body()
     }
 }

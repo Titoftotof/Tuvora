@@ -3,13 +3,9 @@ package com.nuvio.tv.ui.screens.home
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.domain.model.HomeLayout
 import com.nuvio.tv.domain.model.MDBListRatings
-import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -111,28 +107,12 @@ private suspend fun HomeViewModel.batchFetchRatingsForItems(items: List<MetaPrev
     if (items.isEmpty()) return
 
     try {
-        val fetched: List<Pair<String, MDBListRatings?>> = coroutineScope {
-            items.map { item ->
-                async(Dispatchers.IO) {
-                    val result = try {
-                        mdbListRepository.getPosterRatingsForMeta(
-                            meta = item.toMdbMeta(),
-                            fallbackItemId = item.id,
-                            fallbackItemType = item.apiType
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    item.id to result
-                }
-            }.awaitAll()
-        }
-
+        val settings = currentMdbListSettings
+        val fetched = mdbListRepository.getPosterRatingsForPreviews(items, settings)
+        if (settings != currentMdbListSettings) return
         val resolved = LinkedHashMap<String, MDBListRatings>(fetched.size)
         for ((itemId, ratings) in fetched) {
-            if (ratings != null) {
+            if (!ratings.isEmpty()) {
                 resolved[itemId] = ratings
             } else {
                 mdbBatchNegativeIds.add(itemId)
@@ -161,27 +141,3 @@ private fun HomeViewModel.needsMdbBatchFetch(item: MetaPreview): Boolean {
         !item.hasResolvedPosterSourceRatings()
     return needsHero || needsPoster
 }
-
-private fun MetaPreview.toMdbMeta(): Meta = Meta(
-    id = id,
-    type = type,
-    name = name,
-    poster = poster,
-    posterShape = posterShape,
-    background = background,
-    logo = logo,
-    description = description,
-    releaseInfo = releaseInfo,
-    imdbRating = imdbRating,
-    genres = genres,
-    runtime = runtime,
-    director = director,
-    cast = emptyList(),
-    videos = emptyList(),
-    country = country,
-    awards = null,
-    language = language,
-    links = links,
-    imdbId = imdbId,
-    tmdbId = tmdbId
-)

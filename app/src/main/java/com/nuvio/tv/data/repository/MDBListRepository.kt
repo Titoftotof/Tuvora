@@ -9,11 +9,15 @@ import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.MDBListRatingsResult
 import com.nuvio.tv.domain.model.MDBListSettings
 import com.nuvio.tv.domain.model.Meta
+import com.nuvio.tv.domain.model.MetaPreview
+import com.nuvio.tv.data.mdblist.MdbListMediaRef as MediaRef
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private data class MediaRef(val provider: String, val id: String, val mediaType: String)
+internal data class TmdbPosterLookup(val key: String, val tmdbId: Int, val detailType: String)
+
+private val imdbPattern = Regex("tt\\d+")
 
 @Singleton
 class MDBListRepository internal constructor(
@@ -111,6 +115,40 @@ class MDBListRepository internal constructor(
             ?.takeUnless { it.isEmpty() }
     }
 
+    internal suspend fun getPosterRatingsForPreviews(
+        items: List<MetaPreview>,
+        settings: MDBListSettings
+    ): Map<String, MDBListRatings> = posterBatch(items, settings, { it.id }) { item ->
+        resolveIds(item.id, item.id, normalizeMediaType(item.apiType), { item.imdbId }, { item.tmdbId })
+    }
+
+    internal suspend fun getPosterRatingsForTmdbBatch(
+        items: List<TmdbPosterLookup>,
+        settings: MDBListSettings
+    ): Map<String, MDBListRatings> = posterBatch(items, settings, { it.key }) { item ->
+        item.tmdbId.takeIf { it > 0 }?.let { MediaRef("tmdb", it.toString(), normalizeMediaType(item.detailType)) }
+    }
+
+    // Callers already observe the active profile's settings. Resolve its credential once per page.
+    private suspend fun <T> posterBatch(
+        items: List<T>,
+        settings: MDBListSettings,
+        key: (T) -> String,
+        resolve: (T) -> MediaRef?
+    ): Map<String, MDBListRatings> {
+        if (!settings.enabled || items.isEmpty()) return emptyMap()
+        val credential = api.credential(settings.apiKey) ?: return emptyMap()
+        val refs = items.associate { key(it) to resolve(it) }
+        val ratings = ratingsLoader.getRatingsBatch(refs.values.filterNotNull(), credential)
+        return buildMap {
+            refs.forEach { (id, ref) ->
+                // No usable ID is a local miss. A missing network result should be retried later.
+                if (ref == null) put(id, MDBListRatings())
+                else ratings[ref]?.let { put(id, it) }
+            }
+        }
+    }
+
     suspend fun getPosterRatingsForTmdb(
         tmdbId: Int,
         mediaType: String
@@ -149,15 +187,21 @@ class MDBListRepository internal constructor(
         fallbackItemId: String,
         fallbackItemType: String,
         mediaType: String
-    ): MediaRef? {
-        // 1. Try IMDB ID first (most reliable).
-        extractImdbId(meta.id)?.let { return MediaRef("imdb", it, mediaType) }
-        extractImdbId(fallbackItemId)?.let { return MediaRef("imdb", it, mediaType) }
-        extractImdbId(meta.imdbId)?.let { return MediaRef("imdb", it, mediaType) }
+    ): MediaRef? = resolveIds(meta.id, fallbackItemId, mediaType, { meta.imdbId }, { meta.tmdbId })
 
-        // 2. Try TMDB ID directly — no need to convert to IMDB.
-        val tmdbId = meta.tmdbId?.takeIf { it > 0 }?.toString()
-            ?: extractPrefixedId(meta.id, "tmdb")
+    private inline fun resolveIds(
+        id: String,
+        fallbackItemId: String,
+        mediaType: String,
+        imdb: () -> String?,
+        tmdb: () -> Int?
+    ): MediaRef? {
+        extractImdbId(id)?.let { return MediaRef("imdb", it, mediaType) }
+        extractImdbId(fallbackItemId)?.let { return MediaRef("imdb", it, mediaType) }
+        extractImdbId(imdb())?.let { return MediaRef("imdb", it, mediaType) }
+
+        val tmdbId = tmdb()?.takeIf { it > 0 }?.toString()
+            ?: extractPrefixedId(id, "tmdb")
             ?: extractPrefixedId(fallbackItemId, "tmdb")
 
         if (tmdbId != null) {
@@ -166,12 +210,12 @@ class MDBListRepository internal constructor(
 
         // 3. Try MAL ID — use media_type "any" since MDBList doesn't distinguish
         //    movie/show for MAL anime entries.
-        val malId = extractPrefixedId(meta.id, "mal")
+        val malId = extractPrefixedId(id, "mal")
             ?: extractPrefixedId(fallbackItemId, "mal")
         if (malId != null) return MediaRef("mal", malId, "any")
 
         // 4. Try TVDB ID.
-        val tvdbId = extractPrefixedId(meta.id, "tvdb")
+        val tvdbId = extractPrefixedId(id, "tvdb")
             ?: extractPrefixedId(fallbackItemId, "tvdb")
         if (tvdbId != null) return MediaRef("tvdb", tvdbId, mediaType)
 
@@ -180,8 +224,7 @@ class MDBListRepository internal constructor(
 
     private fun extractImdbId(rawId: String?): String? {
         if (rawId.isNullOrBlank()) return null
-        val regex = Regex("tt\\d+")
-        return regex.find(rawId)?.value
+        return imdbPattern.find(rawId)?.value
     }
 
     private fun extractPrefixedId(rawId: String?, prefix: String): String? {
