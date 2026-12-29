@@ -3586,6 +3586,12 @@
     <string name="iptv_hub_account_fallback">Compte</string>
     <string name="iptv_hub_choose_provider">Playlists</string>
     <string name="iptv_hub_provider_current">Actuelle</string>
+    <string name="iptv_hub_all_playlists">Toutes les playlists</string>
+    <string name="iptv_hub_all_playlists_subtitle">Afficher les %1$d playlists ensemble</string>
+    <string name="iptv_hub_all_playlists_count">Toutes (%1$d)</string>
+    <string name="iptv_hub_selected_playlists_count">%1$d playlists</string>
+    <string name="iptv_hub_playlists_multi_subtitle">Sélectionnez une ou plusieurs playlists à afficher ensemble.</string>
+    <string name="iptv_hub_apply_playlists">Appliquer (%1$d)</string>
     <string name="iptv_hub_no_provider_title">Aucune playlist IPTV pour le moment</string>
     <string name="iptv_hub_no_provider_subtitle">Ajoutez votre portail Xtream Codes ou votre URL M3U pour regarder la TV en direct, des films et des séries.</string>
     <string name="iptv_hub_add_provider">Ajouter une playlist IPTV</string>

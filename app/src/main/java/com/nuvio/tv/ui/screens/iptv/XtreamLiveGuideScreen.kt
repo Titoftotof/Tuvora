@@ -60,8 +60,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PushPin
@@ -73,6 +75,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.rememberCoroutineScope
 import com.nuvio.tv.core.iptv.GuideDisplayPreferences
 import com.nuvio.tv.core.iptv.GuideLayoutPreset
+import com.nuvio.tv.core.iptv.LoadStatus
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -213,27 +216,91 @@ fun LiveGuide(
     // exact active category instead of resetting to row 0.
     val categoryListFocus = remember { FocusRequester() }
     val categoryListState = rememberLazyListState()
-    val categoryFocusRequesters = remember(account.id) { mutableMapOf<String, FocusRequester>() }
+    val sidebarFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var expandedAccountIds by remember { mutableStateOf(setOf(account.id)) }
+    LaunchedEffect(account.id) {
+        expandedAccountIds = expandedAccountIds + account.id
+    }
     var inCategory by remember(uiState.selectedCategoryId) { mutableStateOf(false) }
     var pendingCategoryFocus by remember { mutableStateOf(false) }
     val categoryColWidth = if (inCategory) 0.dp else CATEGORY_COL_WIDTH
     val sidebarCategories = remember(uiState.categories) {
         uiState.categories.filter { it.special != GuideSpecial.SEARCH }
     }
+    val isMultiPlaylistLive = remember(uiState.playlistSections, account.id) {
+        uiState.playlistSections.size > 1 && uiState.playlistSections.any { it.accountId == account.id }
+    }
+    val liveSidebarEntries = remember(isMultiPlaylistLive, uiState.playlistSections, sidebarCategories, expandedAccountIds, account.id) {
+        if (!isMultiPlaylistLive) {
+            emptyList()
+        } else {
+            buildList<LiveSidebarEntry> {
+                sidebarCategories.firstOrNull { it.special == GuideSpecial.ALL_FAVORITES }?.let { allFav ->
+                    add(LiveSidebarEntry.TopShortcut(allFav))
+                }
+                uiState.playlistSections.forEach { section ->
+                    val isActive = section.accountId == account.id
+                    val expanded = section.accountId in expandedAccountIds
+                    add(LiveSidebarEntry.PlaylistHeader(section = section, isActive = isActive, expanded = expanded))
+                    if (expanded) {
+                        if (section.categories.isNotEmpty()) {
+                            section.categories.forEach { cat ->
+                                add(
+                                    LiveSidebarEntry.CategoryItem(
+                                        accountId = section.accountId,
+                                        category = cat,
+                                        isActiveAccount = isActive,
+                                    ),
+                                )
+                            }
+                        } else if (!isActive && (section.loadStatus is LoadStatus.Loading || section.loadStatus is LoadStatus.Failed)) {
+                            add(LiveSidebarEntry.StatusRow(accountId = section.accountId, loadStatus = section.loadStatus))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val selectedSidebarKey = remember(isMultiPlaylistLive, uiState.selectedCategoryId, account.id) {
+        val selectedId = uiState.selectedCategoryId?.takeIf { it != XtreamLiveGuideViewModel.SEARCH_ID }
+        if (!isMultiPlaylistLive) {
+            selectedId
+        } else {
+            when (selectedId) {
+                XtreamLiveGuideViewModel.ALL_FAVORITES_ID -> "top:$selectedId"
+                null -> "hdr:${account.id}"
+                else -> "cat:${account.id}:$selectedId"
+            }
+        }
+    }
     fun requestSelectedCategoryFocus(): Boolean {
-        val selectedId = uiState.selectedCategoryId
-        val primary = selectedId?.takeIf { it != XtreamLiveGuideViewModel.SEARCH_ID }?.let { categoryFocusRequesters[it] }
-        val fallback = sidebarCategories.firstOrNull()?.id?.let { categoryFocusRequesters[it] }
+        val primary = selectedSidebarKey?.let { sidebarFocusRequesters[it] }
+        val fallback = if (isMultiPlaylistLive) {
+            sidebarFocusRequesters["hdr:${account.id}"]
+                ?: liveSidebarEntries.firstOrNull()?.itemKey?.let { sidebarFocusRequesters[it] }
+        } else {
+            sidebarCategories.firstOrNull()?.id?.let { sidebarFocusRequesters[it] }
+        }
         return (primary != null && primary.requestFocusOrFalse()) ||
             (fallback != null && fallback.requestFocusOrFalse()) ||
             categoryListFocus.requestFocusOrFalse()
     }
     val latestOnSidebarRestoreHandled by rememberUpdatedState(onSidebarRestoreHandled)
-    LaunchedEffect(pendingCategoryFocus, inCategory, uiState.selectedCategoryId, sidebarCategories.size) {
-        if (!pendingCategoryFocus || inCategory || sidebarCategories.isEmpty()) return@LaunchedEffect
-        val targetIndex = sidebarCategories
-            .indexOfFirst { it.id == uiState.selectedCategoryId }
-            .coerceAtLeast(0)
+    LaunchedEffect(
+        pendingCategoryFocus,
+        inCategory,
+        selectedSidebarKey,
+        isMultiPlaylistLive,
+        liveSidebarEntries.size,
+        sidebarCategories.size,
+    ) {
+        val hasItems = if (isMultiPlaylistLive) liveSidebarEntries.isNotEmpty() else sidebarCategories.isNotEmpty()
+        if (!pendingCategoryFocus || inCategory || !hasItems) return@LaunchedEffect
+        val targetIndex = if (isMultiPlaylistLive) {
+            liveSidebarEntries.indexOfFirst { it.itemKey == selectedSidebarKey }.coerceAtLeast(0)
+        } else {
+            sidebarCategories.indexOfFirst { it.id == uiState.selectedCategoryId }.coerceAtLeast(0)
+        }
         withFrameNanos { }
         if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
             categoryListState.scrollToItem(targetIndex)
@@ -813,11 +880,45 @@ fun LiveGuide(
         var initialCategoryFocusDone by remember(account.id, autoFocusCategories) {
             mutableStateOf(!autoFocusCategories)
         }
-        LaunchedEffect(sidebarCategories.isNotEmpty(), fullscreen, inCategory, autoFocusCategories) {
-            if (autoFocusCategories && !initialCategoryFocusDone && !fullscreen && !inCategory && sidebarCategories.isNotEmpty()) {
-                val targetIndex = sidebarCategories
-                    .indexOfFirst { it.id == uiState.selectedCategoryId }
-                    .coerceAtLeast(0)
+        LaunchedEffect(
+            uiState.pendingCategoryEnter,
+            uiState.accountId,
+            uiState.selectedCategoryId,
+            uiState.channelsLoad,
+            uiState.channels.size,
+        ) {
+            val targetCat = uiState.pendingCategoryEnter ?: return@LaunchedEffect
+            if (uiState.accountId != account.id || uiState.selectedCategoryId != targetCat) return@LaunchedEffect
+            if (uiState.channelsLoad is LoadStatus.Loading || uiState.channelsLoad == LoadStatus.Idle) return@LaunchedEffect
+            viewModel.consumePendingCategoryEnter()
+            initialCategoryFocusDone = true
+            if (uiState.channels.isNotEmpty()) {
+                inCategory = true
+                withFrameNanos { }
+                GuideFocusRequestLoop.requestUntilLanded {
+                    firstChannelFocus.requestFocusOrFalse() || channelListFocus.requestFocusOrFalse()
+                }
+            } else {
+                inCategory = false
+                pendingCategoryFocus = true
+            }
+        }
+        LaunchedEffect(
+            isMultiPlaylistLive,
+            liveSidebarEntries.isNotEmpty(),
+            sidebarCategories.isNotEmpty(),
+            fullscreen,
+            inCategory,
+            autoFocusCategories,
+            uiState.pendingCategoryEnter,
+        ) {
+            val hasItems = if (isMultiPlaylistLive) liveSidebarEntries.isNotEmpty() else sidebarCategories.isNotEmpty()
+            if (autoFocusCategories && !initialCategoryFocusDone && uiState.pendingCategoryEnter == null && !fullscreen && !inCategory && hasItems) {
+                val targetIndex = if (isMultiPlaylistLive) {
+                    liveSidebarEntries.indexOfFirst { it.itemKey == selectedSidebarKey }.coerceAtLeast(0)
+                } else {
+                    sidebarCategories.indexOfFirst { it.id == uiState.selectedCategoryId }.coerceAtLeast(0)
+                }
                 if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
                     categoryListState.scrollToItem(targetIndex)
                 }
@@ -850,8 +951,8 @@ fun LiveGuide(
                                 .background(TiviMateStyle.Divider),
                         )
                     }
-                    val selectedCategoryFocus = uiState.selectedCategoryId?.let {
-                        categoryFocusRequesters.getOrPut(it) { FocusRequester() }
+                    val selectedCategoryFocus = selectedSidebarKey?.let {
+                        sidebarFocusRequesters.getOrPut(it) { FocusRequester() }
                     } ?: FocusRequester.Default
                     LazyColumn(
                         state = categoryListState,
@@ -863,34 +964,162 @@ fun LiveGuide(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(sidebarCategories, key = { _, it -> it.id }) { index, cat ->
-                            val categoryRequester = remember(cat.id) {
-                                categoryFocusRequesters.getOrPut(cat.id) { FocusRequester() }
-                            }
-                            GuideCategoryRow(
-                                label = cat.special?.labelRes?.let { stringResource(it) } ?: cat.name,
-                                selected = cat.id == uiState.selectedCategoryId,
-                                focusRequester = categoryRequester,
-                                rightFocus = channelListFocus,
-                                // First category routes UP back to the active tab so the tabs stay reachable.
-                                upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null,
-                                leadingIcon = null,
-                                onFocused = {
-                                    // A category can regain focus while the guide is being revealed,
-                                    // while the left sidebar is closing, or while focus is being
-                                    // restored back to the active category.
-                                    if (!fullscreen && !restoreAfterFullscreen &&
-                                        !suppressFocusSideEffects &&
-                                        pendingRestoreEntityId == null && replayOriginChannelId == null &&
-                                        (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
-                                    ) {
-                                        viewModel.selectCategory(cat.id)
+                        if (isMultiPlaylistLive) {
+                            itemsIndexed(liveSidebarEntries, key = { _, it -> it.itemKey }) { index, entry ->
+                                val upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null
+                                when (entry) {
+                                    is LiveSidebarEntry.TopShortcut -> {
+                                        val cat = entry.category
+                                        val requester = remember(entry.itemKey) {
+                                            sidebarFocusRequesters.getOrPut(entry.itemKey) { FocusRequester() }
+                                        }
+                                        GuideCategoryRow(
+                                            label = cat.special?.labelRes?.let { stringResource(it) } ?: cat.name,
+                                            selected = cat.id == uiState.selectedCategoryId,
+                                            focusRequester = requester,
+                                            rightFocus = channelListFocus,
+                                            upFocus = upFocus,
+                                            leadingIcon = null,
+                                            onFocused = {
+                                                if (!fullscreen && !restoreAfterFullscreen &&
+                                                    !suppressFocusSideEffects &&
+                                                    pendingRestoreEntityId == null && replayOriginChannelId == null &&
+                                                    (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
+                                                ) {
+                                                    viewModel.selectCategory(cat.id)
+                                                }
+                                            },
+                                            onMenu = null,
+                                            onClick = null,
+                                        )
                                     }
-                                },
-                                // MENU hides a provider category. Shortcut visibility is managed in IPTV settings.
-                                onMenu = if (cat.special == null) { { viewModel.hideCategory(cat) } } else null,
-                                onClick = null,
-                            )
+
+                                    is LiveSidebarEntry.PlaylistHeader -> {
+                                        val section = entry.section
+                                        val requester = remember(entry.itemKey) {
+                                            sidebarFocusRequesters.getOrPut(entry.itemKey) { FocusRequester() }
+                                        }
+                                        val badge = when {
+                                            section.loadStatus is LoadStatus.Loading -> "…"
+                                            section.loadStatus is LoadStatus.Failed -> "!"
+                                            section.categories.isNotEmpty() -> {
+                                                val groupCount = section.categories.count {
+                                                    it.special == null || it.special == GuideSpecial.GROUP
+                                                }
+                                                (if (groupCount > 0) groupCount else section.categories.size).toString()
+                                            }
+                                            else -> ""
+                                        }
+                                        GuidePlaylistSectionHeader(
+                                            name = section.accountName,
+                                            badge = badge,
+                                            expanded = entry.expanded,
+                                            isActive = entry.isActive,
+                                            focusRequester = requester,
+                                            upFocus = upFocus,
+                                            topSpacing = index > 0,
+                                            onToggle = {
+                                                if (entry.expanded) {
+                                                    expandedAccountIds = expandedAccountIds - section.accountId
+                                                } else {
+                                                    expandedAccountIds = expandedAccountIds + section.accountId
+                                                    if (!entry.isActive) {
+                                                        viewModel.loadPlaylistSectionCategories(section.accountId)
+                                                    }
+                                                }
+                                            },
+                                            onMoveRight = {
+                                                if (entry.isActive) {
+                                                    runCatching { channelListFocus.requestFocus() }
+                                                } else if (!entry.expanded) {
+                                                    expandedAccountIds = expandedAccountIds + section.accountId
+                                                    viewModel.loadPlaylistSectionCategories(section.accountId)
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    is LiveSidebarEntry.CategoryItem -> {
+                                        val cat = entry.category
+                                        val requester = remember(entry.itemKey) {
+                                            sidebarFocusRequesters.getOrPut(entry.itemKey) { FocusRequester() }
+                                        }
+                                        GuideCategoryRow(
+                                            label = cat.special?.labelRes?.let { stringResource(it) } ?: cat.name,
+                                            selected = entry.isActiveAccount && cat.id == uiState.selectedCategoryId,
+                                            focusRequester = requester,
+                                            rightFocus = channelListFocus,
+                                            upFocus = upFocus,
+                                            leadingIcon = null,
+                                            indented = true,
+                                            onFocused = {
+                                                if (entry.isActiveAccount &&
+                                                    !fullscreen && !restoreAfterFullscreen &&
+                                                    !suppressFocusSideEffects &&
+                                                    pendingRestoreEntityId == null && replayOriginChannelId == null &&
+                                                    (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
+                                                ) {
+                                                    viewModel.selectCategory(cat.id)
+                                                }
+                                            },
+                                            onRight = if (!entry.isActiveAccount) {
+                                                { viewModel.openCategoryInAccount(entry.accountId, cat.id) }
+                                            } else {
+                                                null
+                                            },
+                                            onMenu = if (entry.isActiveAccount && cat.special == null) {
+                                                { viewModel.hideCategory(cat) }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = if (!entry.isActiveAccount) {
+                                                { viewModel.openCategoryInAccount(entry.accountId, cat.id) }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
+
+                                    is LiveSidebarEntry.StatusRow -> {
+                                        GuidePlaylistStatusRow(
+                                            loadStatus = entry.loadStatus,
+                                            onRetry = {
+                                                viewModel.loadPlaylistSectionCategories(entry.accountId, force = true)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(sidebarCategories, key = { _, it -> it.id }) { index, cat ->
+                                val categoryRequester = remember(cat.id) {
+                                    sidebarFocusRequesters.getOrPut(cat.id) { FocusRequester() }
+                                }
+                                GuideCategoryRow(
+                                    label = cat.special?.labelRes?.let { stringResource(it) } ?: cat.name,
+                                    selected = cat.id == uiState.selectedCategoryId,
+                                    focusRequester = categoryRequester,
+                                    rightFocus = channelListFocus,
+                                    // First category routes UP back to the active tab so the tabs stay reachable.
+                                    upFocus = if (index == 0 && !(showAccountHeader && onOpenAccountPicker != null)) selectedTabRequester else null,
+                                    leadingIcon = null,
+                                    onFocused = {
+                                        // A category can regain focus while the guide is being revealed,
+                                        // while the left sidebar is closing, or while focus is being
+                                        // restored back to the active category.
+                                        if (!fullscreen && !restoreAfterFullscreen &&
+                                            !suppressFocusSideEffects &&
+                                            pendingRestoreEntityId == null && replayOriginChannelId == null &&
+                                            (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
+                                        ) {
+                                            viewModel.selectCategory(cat.id)
+                                        }
+                                    },
+                                    // MENU hides a provider category. Shortcut visibility is managed in IPTV settings.
+                                    onMenu = if (cat.special == null) { { viewModel.hideCategory(cat) } } else null,
+                                    onClick = null,
+                                )
+                            }
                         }
                     }
                 }
@@ -1658,20 +1887,176 @@ private fun GuidePlaylistHeader(
     }
 }
 
+private sealed interface LiveSidebarEntry {
+    val itemKey: String
+
+    data class TopShortcut(val category: GuideCategory) : LiveSidebarEntry {
+        override val itemKey: String = "top:${category.id}"
+    }
+
+    data class PlaylistHeader(
+        val section: GuidePlaylistSection,
+        val isActive: Boolean,
+        val expanded: Boolean,
+    ) : LiveSidebarEntry {
+        override val itemKey: String = "hdr:${section.accountId}"
+    }
+
+    data class CategoryItem(
+        val accountId: String,
+        val category: GuideCategory,
+        val isActiveAccount: Boolean,
+    ) : LiveSidebarEntry {
+        override val itemKey: String = "cat:$accountId:${category.id}"
+    }
+
+    data class StatusRow(
+        val accountId: String,
+        val loadStatus: LoadStatus,
+    ) : LiveSidebarEntry {
+        override val itemKey: String = "status:$accountId"
+    }
+}
+
 @Composable
-private fun GuideCategoryRow(
+internal fun GuidePlaylistSectionHeader(
+    name: String,
+    badge: String,
+    expanded: Boolean,
+    isActive: Boolean,
+    focusRequester: FocusRequester,
+    upFocus: FocusRequester?,
+    topSpacing: Boolean,
+    onToggle: () -> Unit,
+    onMoveRight: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val latestOnMoveRight by rememberUpdatedState(onMoveRight)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (topSpacing) 6.dp else 0.dp)
+            .height(34.dp)
+            .clip(TiviMateStyle.ShapeSm)
+            .background(
+                when {
+                    focused -> TiviMateStyle.FocusSurface
+                    isActive -> TiviMateStyle.HeaderBackground
+                    else -> TiviMateStyle.HeaderBackground.copy(alpha = 0.65f)
+                },
+            )
+            .focusRequester(focusRequester)
+            .then(
+                upFocus?.let { req ->
+                    Modifier.focusProperties { up = req }
+                } ?: Modifier,
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionRight) {
+                    if (event.type == KeyEventType.KeyDown) latestOnMoveRight()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = when {
+                focused -> TiviMateStyle.FocusContent
+                isActive -> TiviMateStyle.TextPrimary
+                else -> TiviMateStyle.Accent
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (badge.isNotEmpty()) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.TextMuted,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuidePlaylistStatusRow(
+    loadStatus: LoadStatus,
+    onRetry: () -> Unit,
+) {
+    if (loadStatus is LoadStatus.Failed) {
+        var focused by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(TiviMateStyle.ShapeSm)
+                .background(if (focused) TiviMateStyle.FocusSurface else Color.Transparent)
+                .onFocusChanged { focused = it.isFocused }
+                .clickable(onClick = onRetry)
+                .padding(start = 18.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.iptv_hub_row_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(32.dp)
+                .padding(start = 18.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.discover_loading),
+                style = MaterialTheme.typography.bodySmall,
+                color = TiviMateStyle.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GuideCategoryRow(
     label: String,
     selected: Boolean,
     focusRequester: FocusRequester,
     rightFocus: FocusRequester,
     upFocus: FocusRequester? = null,
     leadingIcon: ImageVector? = null,
+    indented: Boolean = false,
     onFocused: () -> Unit,
+    onRight: (() -> Unit)? = null,
     onMenu: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val latestOnFocused by rememberUpdatedState(onFocused)
+    val latestOnRight by rememberUpdatedState(onRight)
     LaunchedEffect(focused) { if (focused) latestOnFocused() }
     Row(
         modifier = Modifier
@@ -1679,7 +2064,7 @@ private fun GuideCategoryRow(
             .height(36.dp)
             .focusRequester(focusRequester)
             .focusProperties {
-                right = rightFocus
+                if (onRight == null) right = rightFocus
                 if (upFocus != null) up = upFocus
             }
             .clip(TiviMateStyle.ShapeSm)
@@ -1697,9 +2082,19 @@ private fun GuideCategoryRow(
             // focus selects via the LaunchedEffect above. Matches GuideChannelRow.
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
-                if (onMenu == null || event.key != Key.Menu) return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) onMenu()
-                true
+                when (event.key) {
+                    Key.DirectionRight -> {
+                        val rightAction = latestOnRight ?: return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyDown) rightAction()
+                        true
+                    }
+                    Key.Menu -> {
+                        if (onMenu == null) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyDown) onMenu()
+                        true
+                    }
+                    else -> false
+                }
             }
             // OK enters the category, the same as RIGHT. Selection already happened on focus, so
             // re-running it was a no-op — pressing OK on a category appeared to do nothing at all.
@@ -1711,7 +2106,7 @@ private fun GuideCategoryRow(
                     runCatching { rightFocus.requestFocus() }
                 }
             }
-            .padding(horizontal = 10.dp),
+            .padding(start = if (indented) 18.dp else 10.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

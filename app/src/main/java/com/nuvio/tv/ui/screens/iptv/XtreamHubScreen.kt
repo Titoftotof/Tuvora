@@ -165,7 +165,7 @@ fun XtreamHubScreen(
             onDispose { }
         }
     }
-    var openCategoryId by remember(uiState.selectedAccountId, uiState.section) { mutableStateOf<String?>(null) }
+    var openCategoryId by remember(uiState.vodSelectionKey, uiState.section) { mutableStateOf<String?>(null) }
     val firstFocus = remember { FocusRequester() }
     val headerSearchFocus = remember { FocusRequester() }
     val headerSortFocus = remember { FocusRequester() }
@@ -231,9 +231,18 @@ fun XtreamHubScreen(
     val seriesTab = remember { FocusRequester() }
     // Disabled content types (per-playlist Content & Categories) hide their tab entirely.
     val account = uiState.selectedAccount
+    val vodAccounts = uiState.activeVodAccounts
     val showLive = account?.typeEnabled(XtreamAccount.TYPE_LIVE) != false
-    val showMovies = account?.typeEnabled(XtreamAccount.TYPE_MOVIES) != false
-    val showSeries = account?.typeEnabled(XtreamAccount.TYPE_SERIES) != false
+    val showMovies = if (vodAccounts.isNotEmpty()) {
+        vodAccounts.any { it.typeEnabled(XtreamAccount.TYPE_MOVIES) }
+    } else {
+        account?.typeEnabled(XtreamAccount.TYPE_MOVIES) != false
+    }
+    val showSeries = if (vodAccounts.isNotEmpty()) {
+        vodAccounts.any { it.typeEnabled(XtreamAccount.TYPE_SERIES) }
+    } else {
+        account?.typeEnabled(XtreamAccount.TYPE_SERIES) != false
+    }
     val activeSectionEnabled = when (fixedSection) {
         XtreamSection.LIVE -> showLive
         XtreamSection.MOVIES -> showMovies
@@ -303,9 +312,22 @@ fun XtreamHubScreen(
         return
     }
 
-    val accountDisplayName = uiState.selectedAccount?.name
-        ?.let(com.nuvio.tv.core.iptv.PlaylistDisplayPolicy::displayName)
-        ?: stringResource(R.string.iptv_hub_account_fallback)
+    val accountDisplayName = when {
+        uiState.section == XtreamSection.LIVE -> uiState.selectedAccount?.name
+            ?.let(com.nuvio.tv.core.iptv.PlaylistDisplayPolicy::displayName)
+            ?: stringResource(R.string.iptv_hub_account_fallback)
+        uiState.isMultiPlaylistVod -> {
+            val count = uiState.activeVodAccounts.size
+            if (count >= uiState.accounts.size) {
+                stringResource(R.string.iptv_hub_all_playlists_count, count)
+            } else {
+                stringResource(R.string.iptv_hub_selected_playlists_count, count)
+            }
+        }
+        else -> (uiState.activeVodAccounts.firstOrNull() ?: uiState.selectedAccount)?.name
+            ?.let(com.nuvio.tv.core.iptv.PlaylistDisplayPolicy::displayName)
+            ?: stringResource(R.string.iptv_hub_account_fallback)
+    }
     // In split TiviMate sidebar mode (fixedSection != null), the Live Guide and TiviMateVodBrowser
     // each provide full-bleed layout with an integrated playlist switcher in their left panel,
     // saving ~68dp of vertical space for channels & posters.
@@ -555,31 +577,98 @@ fun XtreamHubScreen(
     }
 
     if (showAccountPicker) {
-        NuvioDialog(
-            onDismiss = {
-                showAccountPicker = false
-                if (showTopHeader) {
-                    pendingHeaderAccountFocus = true
-                } else {
-                    restoringFromSidebar = true
-                    sidebarRestoreToken++
-                }
-            },
-            title = stringResource(R.string.iptv_hub_choose_provider),
-            scrollable = true, // many providers must all be reachable — don't clip past the dialog height
-        ) {
-            com.nuvio.tv.ui.screens.settings.SettingsActionRow(
-                title = stringResource(R.string.iptv_manage_playlists),
-                subtitle = null, value = null,
-                onClick = { showAccountPicker = false; onManagePlaylists() }
-            )
-            uiState.accounts.forEach { acc ->
+        fun closeAccountPicker() {
+            showAccountPicker = false
+            if (showTopHeader) {
+                pendingHeaderAccountFocus = true
+            } else {
+                restoringFromSidebar = true
+                sidebarRestoreToken++
+            }
+        }
+        val allowMultiVod = uiState.section != XtreamSection.LIVE && uiState.accounts.size > 1
+        if (allowMultiVod) {
+            val currentActiveIds = remember(uiState.activeVodAccounts) {
+                uiState.activeVodAccounts.map { it.id }.toSet()
+            }
+            val allAccountIds = remember(uiState.accounts) {
+                uiState.accounts.map { it.id }.toSet()
+            }
+            var draftIds by remember(showAccountPicker, currentActiveIds) {
+                mutableStateOf(currentActiveIds)
+            }
+            NuvioDialog(
+                onDismiss = {
+                    if (draftIds.isNotEmpty() && draftIds != currentActiveIds) {
+                        viewModel.selectVodAccounts(draftIds)
+                    }
+                    closeAccountPicker()
+                },
+                title = stringResource(R.string.iptv_hub_choose_provider),
+                subtitle = stringResource(R.string.iptv_hub_playlists_multi_subtitle),
+                scrollable = true,
+            ) {
                 com.nuvio.tv.ui.screens.settings.SettingsActionRow(
-                    title = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name),
-                    subtitle = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.maskedUrl(acc.baseUrl), // T7
-                    value = if (acc.id == uiState.selectedAccountId) stringResource(R.string.iptv_hub_provider_current) else null,
-                    onClick = { viewModel.selectAccount(acc.id); showAccountPicker = false }
+                    title = stringResource(R.string.iptv_hub_all_playlists),
+                    subtitle = stringResource(R.string.iptv_hub_all_playlists_subtitle, uiState.accounts.size),
+                    value = if (draftIds.size >= allAccountIds.size) stringResource(R.string.iptv_hub_provider_current) else null,
+                    onClick = {
+                        viewModel.selectVodAccounts(allAccountIds)
+                        closeAccountPicker()
+                    },
                 )
+                uiState.accounts.forEach { acc ->
+                    val checked = acc.id in draftIds
+                    com.nuvio.tv.ui.screens.settings.SettingsToggleRow(
+                        title = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name),
+                        subtitle = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.maskedUrl(acc.baseUrl), // T7
+                        checked = checked,
+                        onToggle = {
+                            draftIds = if (checked) {
+                                if (draftIds.size > 1) draftIds - acc.id else draftIds
+                            } else {
+                                draftIds + acc.id
+                            }
+                        },
+                    )
+                }
+                com.nuvio.tv.ui.screens.settings.SettingsActionRow(
+                    title = stringResource(R.string.iptv_hub_apply_playlists, draftIds.size),
+                    subtitle = null,
+                    value = null,
+                    onClick = {
+                        if (draftIds.isNotEmpty()) {
+                            viewModel.selectVodAccounts(draftIds)
+                        }
+                        closeAccountPicker()
+                    },
+                )
+                com.nuvio.tv.ui.screens.settings.SettingsActionRow(
+                    title = stringResource(R.string.iptv_manage_playlists),
+                    subtitle = null,
+                    value = null,
+                    onClick = { showAccountPicker = false; onManagePlaylists() },
+                )
+            }
+        } else {
+            NuvioDialog(
+                onDismiss = { closeAccountPicker() },
+                title = stringResource(R.string.iptv_hub_choose_provider),
+                scrollable = true, // many providers must all be reachable — don't clip past the dialog height
+            ) {
+                com.nuvio.tv.ui.screens.settings.SettingsActionRow(
+                    title = stringResource(R.string.iptv_manage_playlists),
+                    subtitle = null, value = null,
+                    onClick = { showAccountPicker = false; onManagePlaylists() }
+                )
+                uiState.accounts.forEach { acc ->
+                    com.nuvio.tv.ui.screens.settings.SettingsActionRow(
+                        title = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name),
+                        subtitle = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.maskedUrl(acc.baseUrl), // T7
+                        value = if (acc.id == uiState.selectedAccountId) stringResource(R.string.iptv_hub_provider_current) else null,
+                        onClick = { viewModel.selectAccount(acc.id); closeAccountPicker() }
+                    )
+                }
             }
         }
     }

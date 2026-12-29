@@ -2,6 +2,7 @@ package com.nuvio.tv.data.local
 
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -12,10 +13,11 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** What the IPTV hub remembered from the last visit: provider id + section tab name. */
+/** What the IPTV hub remembered from the last visit: provider id + section tab name + VOD multi-selection. */
 data class RememberedHubSelection(
     val accountId: String? = null,
     val section: String? = null,
+    val vodAccountIds: Set<String> = emptySet(),
 )
 
 /**
@@ -34,6 +36,7 @@ class XtreamHubSelectionStore @Inject constructor(
 ) {
     private val accountKey = stringPreferencesKey("xtream_hub_selected_account")
     private val sectionKey = stringPreferencesKey("xtream_hub_selected_section")
+    private val vodAccountsKey = stringSetPreferencesKey("xtream_hub_selected_vod_accounts")
 
     private fun store(pid: Int = profileManager.activeProfileId.value) = factory.get(pid, FEATURE)
 
@@ -45,10 +48,22 @@ class XtreamHubSelectionStore @Inject constructor(
         }
         .distinctUntilChanged()
 
+    /** Reactive selected VOD providers (Movies & Series) for the active profile. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedVodAccountIds: Flow<Set<String>> = profileManager.activeProfileId
+        .flatMapLatest { pid ->
+            factory.get(pid, FEATURE).data.map { prefs -> prefs[vodAccountsKey].orEmpty() }
+        }
+        .distinctUntilChanged()
+
     /** One-shot read for the active profile — the hub restores from this at entry. */
     suspend fun read(): RememberedHubSelection {
         val prefs = store().data.first()
-        return RememberedHubSelection(accountId = prefs[accountKey], section = prefs[sectionKey])
+        return RememberedHubSelection(
+            accountId = prefs[accountKey],
+            section = prefs[sectionKey],
+            vodAccountIds = prefs[vodAccountsKey].orEmpty(),
+        )
     }
 
     /** Persist what is on screen after a user pick — both halves, every time. */
@@ -66,6 +81,13 @@ class XtreamHubSelectionStore @Inject constructor(
         }
     }
 
+    /** Persist the multi-playlist selection for Movies & Series. */
+    suspend fun saveVodAccounts(accountIds: Set<String>) {
+        store().edit { prefs ->
+            if (accountIds.isEmpty()) prefs.remove(vodAccountsKey) else prefs[vodAccountsKey] = accountIds
+        }
+    }
+
     /**
      * Forget the remembered provider when [shouldForget] says so for it (keeps the section tab). The
      * caller owns the decision — a removed playlist's purge passes its pure policy check.
@@ -73,6 +95,15 @@ class XtreamHubSelectionStore @Inject constructor(
     suspend fun forgetAccountIf(shouldForget: (rememberedAccountId: String?) -> Boolean) {
         store().edit { prefs ->
             if (shouldForget(prefs[accountKey])) prefs.remove(accountKey)
+            val currentVod = prefs[vodAccountsKey]
+            if (!currentVod.isNullOrEmpty()) {
+                val remaining = currentVod.filterNot { shouldForget(it) }.toSet()
+                if (remaining.isEmpty()) {
+                    prefs.remove(vodAccountsKey)
+                } else if (remaining.size != currentVod.size) {
+                    prefs[vodAccountsKey] = remaining
+                }
+            }
         }
     }
 

@@ -107,4 +107,60 @@ class XtreamHubStickySelectionTest {
             resolveStickySection(remembered = null, fallback = XtreamSection.MOVIES)
         )
     }
+
+    @Test
+    fun `resolveStickyVodAccounts restores remembered multi-playlist set`() {
+        val accounts = listOf(account("a"), account("b"), account("c"))
+
+        val selected = resolveStickyVodAccounts(
+            current = emptySet(),
+            remembered = setOf("a", "c"),
+            fallbackAccountId = "b",
+            accounts = accounts,
+        )
+
+        assertEquals(setOf("a", "c"), selected)
+    }
+
+    @Test
+    fun `resolveStickyVodAccounts prunes removed or disabled accounts and falls back when empty`() {
+        val accounts = listOf(account("a", enabled = false), account("b"), account("c"))
+
+        val pruned = resolveStickyVodAccounts(
+            current = emptySet(),
+            remembered = setOf("a", "c", "gone"),
+            fallbackAccountId = "b",
+            accounts = accounts,
+        )
+        assertEquals(setOf("c"), pruned)
+
+        val fallback = resolveStickyVodAccounts(
+            current = emptySet(),
+            remembered = setOf("a", "gone"),
+            fallbackAccountId = "b",
+            accounts = accounts,
+        )
+        assertEquals(setOf("b"), fallback)
+    }
+
+    @Test
+    fun `resolveStickyVodAccounts preserves in-session selection over remembered`() {
+        val accounts = listOf(account("a"), account("b"), account("c"))
+
+        val selected = resolveStickyVodAccounts(
+            current = setOf("b", "c"),
+            remembered = setOf("a"),
+            fallbackAccountId = "a",
+            accounts = accounts,
+        )
+
+        assertEquals(setOf("b", "c"), selected)
+    }
+
+    @Test
+    fun `HubCategoryKey encodes and decodes composite keys without colliding with raw ids`() {
+        val encoded = HubCategoryKey.encode("acc-a", "42")
+        assertEquals("acc-a" to "42", HubCategoryKey.decode(encoded))
+        assertNull(HubCategoryKey.decode("42"))
+    }
 }

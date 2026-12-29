@@ -31,7 +31,9 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +98,7 @@ import coil3.request.crossfade
 import com.nuvio.tv.R
 import com.nuvio.tv.core.image.CustomPosterFallbackInterceptor
 import com.nuvio.tv.core.iptv.LoadStatus
+import com.nuvio.tv.core.iptv.XtreamCategory
 import com.nuvio.tv.core.iptv.match.VodSortOrder
 import com.nuvio.tv.ui.components.EmptyScreenState
 import com.nuvio.tv.ui.components.ErrorState
@@ -240,7 +244,13 @@ private fun TiviMateVodBrowserContent(
     }
     val realCategories = uiState.categories
     val categories = realCategories
-    var selectedCategoryId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+    val scopeAccountKey = uiState.vodSelectionKey
+    val accountNamesById = remember(uiState.accounts) {
+        uiState.accounts.associate { acc ->
+            acc.id to com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name)
+        }
+    }
+    var selectedCategoryId by rememberSaveable(scopeAccountKey, uiState.section) {
         mutableStateOf(realCategories.firstOrNull()?.id)
     }
     LaunchedEffect(realCategories) {
@@ -257,14 +267,107 @@ private fun TiviMateVodBrowserContent(
         categories.firstOrNull { it.id == activeCategoryId }
     }
     val activeCategoryName = if (isSearchSelected) searchRowLabel else activeCategory?.name.orEmpty()
-    val activeCategoryIndex = remember(categories, activeCategoryId) {
-        categories.indexOfFirst { it.id == activeCategoryId }.coerceAtLeast(0)
+    val activeOwnerAccountId = remember(uiState.isMultiPlaylistVod, activeCategoryId, uiState.categoryAccountIds) {
+        if (!uiState.isMultiPlaylistVod || activeCategoryId == null || activeCategoryId == searchCategoryId) {
+            null
+        } else {
+            uiState.categoryAccountIds[activeCategoryId]
+        }
+    }
+    val activeOwnerAccountName = activeOwnerAccountId?.let { accountNamesById[it] }
+
+    val groupedPlaylists = remember(
+        uiState.isMultiPlaylistVod,
+        uiState.activeVodAccounts,
+        realCategories,
+        uiState.categoryAccountIds,
+    ) {
+        if (!uiState.isMultiPlaylistVod) {
+            emptyList()
+        } else {
+            val byAcc = realCategories.groupBy { uiState.categoryAccountIds[it.id] }
+            uiState.activeVodAccounts.mapNotNull { acc ->
+                val cats = byAcc[acc.id].orEmpty()
+                if (cats.isEmpty()) null else acc to cats
+            }
+        }
+    }
+    var expandedAccountIds by remember(scopeAccountKey, uiState.section) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var initializedExpansion by remember(scopeAccountKey, uiState.section) {
+        mutableStateOf(false)
+    }
+    val defaultExpandedIds = remember(groupedPlaylists, realCategories.size) {
+        if (groupedPlaylists.isEmpty()) {
+            emptySet()
+        } else if (realCategories.size <= 24) {
+            groupedPlaylists.map { it.first.id }.toSet()
+        } else {
+            setOf(groupedPlaylists.first().first.id)
+        }
+    }
+    LaunchedEffect(groupedPlaylists, uiState.isMultiPlaylistVod) {
+        if (!uiState.isMultiPlaylistVod) {
+            expandedAccountIds = emptySet()
+            initializedExpansion = false
+        } else if (groupedPlaylists.isNotEmpty() && !initializedExpansion) {
+            initializedExpansion = true
+            expandedAccountIds = defaultExpandedIds
+        }
+    }
+    val effectiveExpandedIds = if (!uiState.isMultiPlaylistVod) {
+        emptySet()
+    } else if (!initializedExpansion) {
+        defaultExpandedIds
+    } else {
+        expandedAccountIds
+    }
+    val sidebarEntries: List<VodSidebarEntry> = remember(
+        uiState.isMultiPlaylistVod,
+        groupedPlaylists,
+        effectiveExpandedIds,
+        realCategories,
+        accountNamesById,
+    ) {
+        if (!uiState.isMultiPlaylistVod) {
+            realCategories.map { VodSidebarEntry.CategoryItem(it, accountId = null, indented = false) }
+        } else {
+            buildList<VodSidebarEntry> {
+                for ((acc, cats) in groupedPlaylists) {
+                    val expanded = acc.id in effectiveExpandedIds
+                    add(
+                        VodSidebarEntry.PlaylistHeader(
+                            accountId = acc.id,
+                            name = accountNamesById[acc.id] ?: acc.name,
+                            categoryCount = cats.size,
+                            expanded = expanded,
+                        )
+                    )
+                    if (expanded) {
+                        cats.forEach { cat ->
+                            add(VodSidebarEntry.CategoryItem(cat, accountId = acc.id, indented = true))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val activeSidebarIndex = remember(sidebarEntries, activeCategoryId, activeOwnerAccountId) {
+        val catIdx = sidebarEntries.indexOfFirst { it is VodSidebarEntry.CategoryItem && it.category.id == activeCategoryId }
+        if (catIdx >= 0) {
+            catIdx
+        } else {
+            sidebarEntries.indexOfFirst {
+                it is VodSidebarEntry.PlaylistHeader && it.accountId == activeOwnerAccountId
+            }.coerceAtLeast(0)
+        }
     }
 
     // Load the active category immediately on initial entry or cache hit; use a tiny 90ms debounce
     // only while scrolling across categories, and defer prefetch so the visible posters win the pipe.
     LaunchedEffect(
-        uiState.selectedAccountId,
+        scopeAccountKey,
         uiState.section,
         uiState.vodSortOrder,
         activeCategoryId,
@@ -295,7 +398,7 @@ private fun TiviMateVodBrowserContent(
     // Start at category selection, including the debounce. Count the first non-empty draw
     // once, even when poster enrichment or pagination changes the list afterwards.
     val gridTiming = if (com.nuvio.tv.BuildConfig.IS_DEBUG_BUILD && !isSearchSelected && activeCategoryId != null) {
-        remember(uiState.selectedAccountId, uiState.section, activeCategoryId, uiState.vodSortOrder, uiState.catalogueGeneration) {
+        remember(scopeAccountKey, uiState.section, activeCategoryId, uiState.vodSortOrder, uiState.catalogueGeneration) {
             val started = System.nanoTime()
             val section = uiState.section
             val cached = rawItems.isNotEmpty()
@@ -343,9 +446,9 @@ private fun TiviMateVodBrowserContent(
         lastHandledSearchTriggerToken = searchTriggerToken
         showSearchDialog = true
     }
-    var lastScopeKey by remember { mutableStateOf(uiState.selectedAccountId to uiState.section) }
-    LaunchedEffect(uiState.selectedAccountId, uiState.section) {
-        val scopeKey = uiState.selectedAccountId to uiState.section
+    var lastScopeKey by remember { mutableStateOf(scopeAccountKey to uiState.section) }
+    LaunchedEffect(scopeAccountKey, uiState.section) {
+        val scopeKey = scopeAccountKey to uiState.section
         if (lastScopeKey != scopeKey) {
             lastScopeKey = scopeKey
             if (returnCardId == null) {
@@ -355,21 +458,29 @@ private fun TiviMateVodBrowserContent(
             }
         }
     }
+    // Ensure the playlist owning the active category is expanded whenever focus returns to the sidebar.
+    LaunchedEffect(activeOwnerAccountId, inGrid, pendingCategoryFocus) {
+        if (!inGrid && activeOwnerAccountId != null && activeOwnerAccountId !in effectiveExpandedIds) {
+            initializedExpansion = true
+            expandedAccountIds = effectiveExpandedIds + activeOwnerAccountId
+        }
+    }
     // Held as IntState without reading `.intValue` in this scope so D-pad focus moves inside the
     // grid NEVER recompose TiviMateVodBrowserContent, the category sidebar, or LazyVerticalGrid.
-    val focusedItemIndexState = remember(uiState.selectedAccountId, uiState.section, activeCategoryId, uiState.vodSortOrder) {
+    val focusedItemIndexState = remember(scopeAccountKey, uiState.section, activeCategoryId, uiState.vodSortOrder) {
         mutableIntStateOf(0)
     }
-    var focusedCardId by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+    val focusedCardState = rememberSaveable(scopeAccountKey, uiState.section) {
         mutableStateOf<String?>(null)
     }
-    var lastGridCategoryKey by rememberSaveable(uiState.selectedAccountId, uiState.section) {
+    var focusedCardId by focusedCardState
+    var lastGridCategoryKey by rememberSaveable(scopeAccountKey, uiState.section) {
         mutableStateOf<String?>(null)
     }
 
     val categoryListState = rememberLazyListState()
     val gridState = rememberLazyGridState()
-    val categoryFocusRequesters = remember(uiState.selectedAccountId, uiState.section) {
+    val categoryFocusRequesters = remember(scopeAccountKey, uiState.section) {
         mutableMapOf<String, FocusRequester>()
     }
     val gridContainerFocus = remember { FocusRequester() }
@@ -463,18 +574,18 @@ private fun TiviMateVodBrowserContent(
         }
     }
 
-    LaunchedEffect(pendingCategoryFocus, inGrid, activeCategoryId, categories.size, sidebarRestoreToken) {
-        if (!pendingCategoryFocus || inGrid || categories.isEmpty()) return@LaunchedEffect
-        val targetIndex = activeCategoryIndex.coerceIn(0, categories.lastIndex)
+    LaunchedEffect(pendingCategoryFocus, inGrid, activeCategoryId, sidebarEntries.size, sidebarRestoreToken) {
+        if (!pendingCategoryFocus || inGrid || sidebarEntries.isEmpty()) return@LaunchedEffect
+        val targetIndex = activeSidebarIndex.coerceIn(0, sidebarEntries.lastIndex)
         withFrameNanos { }
         if (categoryListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
             categoryListState.scrollToItem(targetIndex)
         }
-        val firstCatId = categories.firstOrNull()?.id
+        val firstKey = sidebarEntries.firstOrNull()?.key
         for (attempt in 0 until 12) {
             withFrameNanos { }
             val primaryTarget = activeCategoryId?.let { categoryFocusRequesters[it] }
-            val fallbackTarget = firstCatId?.let { categoryFocusRequesters[it] }
+            val fallbackTarget = firstKey?.let { categoryFocusRequesters[it] }
             val landed = (primaryTarget != null && primaryTarget.requestFocusOrFalse()) ||
                 (fallbackTarget != null && fallbackTarget.requestFocusOrFalse())
             if (landed) break
@@ -558,7 +669,7 @@ private fun TiviMateVodBrowserContent(
     BackHandler(enabled = inGrid) { exitGridToCategories() }
 
     val latestOnFocusVodItem by rememberUpdatedState(onFocusVodItem)
-    LaunchedEffect(items, inGrid, uiState.selectedAccountId, uiState.section) {
+    LaunchedEffect(items, inGrid, scopeAccountKey, uiState.section) {
         snapshotFlow {
             items.getOrNull(focusedItemIndexState.intValue) ?: items.firstOrNull()
         }
@@ -609,45 +720,79 @@ private fun TiviMateVodBrowserContent(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    itemsIndexed(categories, key = { _, cat -> cat.id }) { index, category ->
-                        val requester = remember(category.id) {
-                            categoryFocusRequesters.getOrPut(category.id) { FocusRequester() }
+                    itemsIndexed(sidebarEntries, key = { _, entry -> entry.key }) { index, entry ->
+                        val requester = remember(entry.key) {
+                            categoryFocusRequesters.getOrPut(entry.key) { FocusRequester() }
                         }
-                        VodCategoryRow(
-                            label = category.name,
-                            selected = category.id == activeCategoryId,
-                            focusRequester = requester,
-                            upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
-                            leadingIcon = null,
-                            onFocused = {
-                                if (returnCardId == null &&
-                                    !suppressFocusSideEffects &&
-                                    (!pendingCategoryFocus || category.id == activeCategoryId)
-                                ) {
-                                    if (selectedCategoryId == searchCategoryId) {
-                                        onClearVodSearch()
+                        when (entry) {
+                            is VodSidebarEntry.PlaylistHeader -> {
+                                val toggleExpand = {
+                                    val base = effectiveExpandedIds
+                                    initializedExpansion = true
+                                    expandedAccountIds = if (entry.accountId in base) {
+                                        base - entry.accountId
+                                    } else {
+                                        base + entry.accountId
                                     }
-                                    if (selectedCategoryId != category.id) {
-                                        pendingGridFocus = false
-                                    }
-                                    selectedCategoryId = category.id
                                 }
-                            },
-                            onClick = null,
-                            onEnterGrid = {
-                                val switchingCategory = selectedCategoryId != category.id
-                                if (selectedCategoryId == searchCategoryId) {
-                                    onClearVodSearch()
-                                }
-                                selectedCategoryId = category.id
-                                if (switchingCategory) {
-                                    pendingCategoryFocus = false
-                                    pendingGridFocus = true
-                                } else {
-                                    enterGrid()
-                                }
-                            },
-                        )
+                                VodPlaylistSectionHeader(
+                                    name = entry.name,
+                                    categoryCount = entry.categoryCount,
+                                    expanded = entry.expanded,
+                                    hasSelectedChild = entry.accountId == activeOwnerAccountId,
+                                    focusRequester = requester,
+                                    upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
+                                    topSpacing = index > 0,
+                                    onToggle = toggleExpand,
+                                    onMoveRight = {
+                                        if (!entry.expanded) {
+                                            toggleExpand()
+                                        } else {
+                                            enterGrid()
+                                        }
+                                    },
+                                )
+                            }
+                            is VodSidebarEntry.CategoryItem -> {
+                                val category = entry.category
+                                VodCategoryRow(
+                                    label = category.name,
+                                    selected = category.id == activeCategoryId,
+                                    focusRequester = requester,
+                                    upFocusRequester = if (index == 0 && !showAccountHeader) topUpFocusRequester else null,
+                                    leadingIcon = null,
+                                    indented = entry.indented,
+                                    onFocused = {
+                                        if (returnCardId == null &&
+                                            !suppressFocusSideEffects &&
+                                            (!pendingCategoryFocus || category.id == activeCategoryId)
+                                        ) {
+                                            if (selectedCategoryId == searchCategoryId) {
+                                                onClearVodSearch()
+                                            }
+                                            if (selectedCategoryId != category.id) {
+                                                pendingGridFocus = false
+                                            }
+                                            selectedCategoryId = category.id
+                                        }
+                                    },
+                                    onClick = null,
+                                    onEnterGrid = {
+                                        val switchingCategory = selectedCategoryId != category.id
+                                        if (selectedCategoryId == searchCategoryId) {
+                                            onClearVodSearch()
+                                        }
+                                        selectedCategoryId = category.id
+                                        if (switchingCategory) {
+                                            pendingCategoryFocus = false
+                                            pendingGridFocus = true
+                                        } else {
+                                            enterGrid()
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -692,8 +837,11 @@ private fun TiviMateVodBrowserContent(
             )
 
             VodCategoryStrip(
-                accountName = accountName,
+                accountName = activeOwnerAccountName ?: accountName,
                 categoryName = activeCategoryName,
+                items = items,
+                isSearchSelected = isSearchSelected,
+                accountNamesById = accountNamesById,
                 focusedIndexState = focusedItemIndexState,
                 loadedCount = items.size,
                 knownTotalCount = knownTotalCount,
@@ -748,10 +896,22 @@ private fun TiviMateVodBrowserContent(
                         )
                     }
                     else -> {
-                        val activeGridRestoreFocus = when {
-                            returnCardId != null && returnIndex > 0 -> returnCardFocus
-                            focusedCardId != null && items.indexOfFirst { it.cardId == focusedCardId } > 0 -> focusedCardFocus
-                            else -> firstGridItemFocus
+                        // The fallback changes only when focus moves to/from the first card.
+                        // Validate by ID because ratings can reorder the grid asynchronously.
+                        val activeGridRestoreFocus by remember(
+                            items, returnCardId, returnIndex, focusedCardState, focusedItemIndexState
+                        ) {
+                            derivedStateOf {
+                                val id = focusedCardState.value
+                                val index = focusedItemIndexState.intValue
+                                when {
+                                    returnCardId != null && returnIndex > 0 -> returnCardFocus
+                                    id == null || items.firstOrNull()?.cardId == id -> firstGridItemFocus
+                                    items.getOrNull(index)?.cardId == id -> focusedCardFocus
+                                    items.any { it.cardId == id } -> focusedCardFocus
+                                    else -> firstGridItemFocus
+                                }
+                            }
                         }
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
@@ -790,6 +950,10 @@ private fun TiviMateVodBrowserContent(
                                     externalSearchFocusRequester != null && index >= (columns - 3).coerceAtLeast(1) -> externalSearchFocusRequester
                                     else -> topUpFocusRequester
                                 }
+                                val cardId = item.cardId
+                                val isRestoreTarget by remember(cardId, focusedCardState) {
+                                    derivedStateOf { cardId == focusedCardState.value }
+                                }
                                 TiviMateVodPosterCard(
                                     item = item,
                                     showLabel = uiState.posterLabelsEnabled,
@@ -798,7 +962,7 @@ private fun TiviMateVodBrowserContent(
                                     focusRequester = when {
                                         index == 0 -> firstGridItemFocus
                                         item.cardId == returnCardId -> returnCardFocus
-                                        item.cardId == focusedCardId -> focusedCardFocus
+                                        isRestoreTarget -> focusedCardFocus
                                         else -> null
                                     },
                                     upFocusRequester = rowZeroUpTarget,
@@ -921,6 +1085,102 @@ private fun VodPlaylistHeader(
     }
 }
 
+private sealed interface VodSidebarEntry {
+    val key: String
+
+    data class PlaylistHeader(
+        val accountId: String,
+        val name: String,
+        val categoryCount: Int,
+        val expanded: Boolean,
+    ) : VodSidebarEntry {
+        override val key: String get() = "hdr:$accountId"
+    }
+
+    data class CategoryItem(
+        val category: XtreamCategory,
+        val accountId: String?,
+        val indented: Boolean,
+    ) : VodSidebarEntry {
+        override val key: String get() = category.id
+    }
+}
+
+@Composable
+private fun VodPlaylistSectionHeader(
+    name: String,
+    categoryCount: Int,
+    expanded: Boolean,
+    hasSelectedChild: Boolean,
+    focusRequester: FocusRequester,
+    upFocusRequester: FocusRequester?,
+    topSpacing: Boolean,
+    onToggle: () -> Unit,
+    onMoveRight: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val latestOnMoveRight by rememberUpdatedState(onMoveRight)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (topSpacing) 6.dp else 0.dp)
+            .height(34.dp)
+            .clip(TiviMateStyle.ShapeSm)
+            .background(
+                when {
+                    focused -> TiviMateStyle.FocusSurface
+                    hasSelectedChild -> TiviMateStyle.HeaderBackground
+                    else -> TiviMateStyle.HeaderBackground.copy(alpha = 0.65f)
+                },
+            )
+            .focusRequester(focusRequester)
+            .then(
+                upFocusRequester?.let { req ->
+                    Modifier.focusProperties { up = req }
+                } ?: Modifier,
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionRight) {
+                    if (event.type == KeyEventType.KeyDown) latestOnMoveRight()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.Accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = when {
+                focused -> TiviMateStyle.FocusContent
+                hasSelectedChild -> TiviMateStyle.TextPrimary
+                else -> TiviMateStyle.Accent
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = categoryCount.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (focused) TiviMateStyle.FocusContent else TiviMateStyle.TextMuted,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun VodCategoryRow(
     label: String,
@@ -928,6 +1188,7 @@ private fun VodCategoryRow(
     focusRequester: FocusRequester,
     upFocusRequester: FocusRequester?,
     leadingIcon: ImageVector? = null,
+    indented: Boolean = false,
     onFocused: () -> Unit,
     onClick: (() -> Unit)? = null,
     onEnterGrid: () -> Unit,
@@ -969,7 +1230,7 @@ private fun VodCategoryRow(
                 }
             }
             .clickable { (onClick ?: latestOnEnterGrid)() }
-            .padding(horizontal = 10.dp),
+            .padding(start = if (indented) 18.dp else 10.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1694,6 +1955,9 @@ internal fun vodCategoryCounterLabel(
 private fun VodCategoryStrip(
     accountName: String,
     categoryName: String,
+    items: List<XtreamHubItem>,
+    isSearchSelected: Boolean,
+    accountNamesById: Map<String, String>,
     focusedIndexState: IntState,
     loadedCount: Int,
     knownTotalCount: Int?,
@@ -1701,12 +1965,19 @@ private fun VodCategoryStrip(
     inGrid: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val focusedIdx = focusedIndexState.intValue
     val counterLabel = vodCategoryCounterLabel(
-        focusedZeroBasedIndex = focusedIndexState.intValue,
+        focusedZeroBasedIndex = focusedIdx,
         loadedCount = loadedCount,
         knownTotalCount = knownTotalCount,
         hasMore = hasMore,
     )
+    val resolvedAccountName = if (isSearchSelected && accountNamesById.isNotEmpty()) {
+        val focusedItem = items.getOrNull(focusedIdx) ?: items.firstOrNull()
+        focusedItem?.accountId?.let { accountNamesById[it] } ?: accountName
+    } else {
+        accountName
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -1716,7 +1987,7 @@ private fun VodCategoryStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = categoryName.ifBlank { accountName },
+                text = categoryName.ifBlank { resolvedAccountName },
                 style = MaterialTheme.typography.titleSmall,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1724,10 +1995,10 @@ private fun VodCategoryStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (categoryName.isNotBlank() && accountName.isNotBlank()) {
+            if (categoryName.isNotBlank() && resolvedAccountName.isNotBlank()) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "•  $accountName",
+                    text = "•  $resolvedAccountName",
                     style = MaterialTheme.typography.labelMedium,
                     color = TiviMateStyle.TextMuted,
                     maxLines = 1,
@@ -1938,12 +2209,13 @@ private fun TiviMateVodPosterCard(
                         }
                     },
                 )
-                LaunchedEffect(posterRequest, retryPending, retryCount) {
-                    if (!retryPending || retryCount >= 2) return@LaunchedEffect
-                    delay(450L * (retryCount + 1))
-                    retryCount++
-                    retryPending = false
-                    painter.restart()
+                if (retryPending && retryCount < 2) {
+                    LaunchedEffect(posterRequest, retryCount) {
+                        delay(450L * (retryCount + 1))
+                        retryCount++
+                        retryPending = false
+                        painter.restart()
+                    }
                 }
                 if (permanentlyFailed) {
                     Box(

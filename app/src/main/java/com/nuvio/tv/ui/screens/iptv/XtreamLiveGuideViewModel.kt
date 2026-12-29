@@ -117,6 +117,13 @@ data class ReplayLaunch(
     val originChannelContentId: String,
 )
 
+data class GuidePlaylistSection(
+    val accountId: String,
+    val accountName: String,
+    val categories: List<GuideCategory> = emptyList(),
+    val loadStatus: LoadStatus = LoadStatus.Idle,
+)
+
 data class LiveGuideUiState(
     /** Account whose catalog identity all channel rows below are bound to. */
     val accountId: String? = null,
@@ -157,6 +164,10 @@ data class LiveGuideUiState(
     val switchAccountRequest: String? = null,
     /** F03: tune this channel once it is in the list (after such a switch). */
     val pendingTune: String? = null,
+    /** TiviMate-style collapsible playlist sections in the left groups column when > 1 live playlists exist. */
+    val playlistSections: List<GuidePlaylistSection> = emptyList(),
+    /** Category id to enter (move focus into channel list) after a silent cross-playlist switch. */
+    val pendingCategoryEnter: String? = null,
 ) {
     private val channelsById: Map<String, GuideChannel> by lazy(LazyThreadSafetyMode.NONE) {
         channels.associateBy { it.contentId }
@@ -282,10 +293,27 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private val cacheCheckedAt = mutableMapOf<String, Long>()
     private val categoriesCache = mutableMapOf<String, List<GuideCategory>>()   // accountId -> RAW provider cats (overlay applied at display)
     private val channelsCache = mutableMapOf<String, List<GuideChannel>>()      // "accountId|categoryId"
+    // TiviMate-style multi-playlist groups sidebar state (declared before init for the inline-emit reason above).
+    private var liveAccounts: List<XtreamAccount> = emptyList()
+    private val sectionLoadStatus = mutableMapOf<String, LoadStatus>()
+    private val sectionCategoryJobs = mutableMapOf<String, Job>()
+    private var pendingAccountCategory: Pair<String, String>? = null
 
     init {
         overlayRepository.ensureLoaded()
         overlayRepository.pull()
+        viewModelScope.launch {
+            accountStore.accounts.collect { all ->
+                val eligible = all.filter { it.typeEnabled(XtreamAccount.TYPE_LIVE) }
+                liveAccounts = eligible
+                val activeIds = eligible.mapTo(HashSet()) { it.id }
+                sectionCategoryJobs.keys.filterNot { it in activeIds }.toList().forEach { id ->
+                    sectionCategoryJobs.remove(id)?.cancel()
+                    sectionLoadStatus.remove(id)
+                }
+                rebuildPlaylistSections()
+            }
+        }
         viewModelScope.launch {
             overlayRepository.uiState
                 .map { Triple(it.channels, it.categories, it.groups) }
@@ -306,6 +334,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
                     val full = withCategoryOverlay(lastCategoryAccountId, lastRawCategories)
                     _uiState.update { st -> st.copy(categories = filteredCategories(acc, full)) }
                 }
+                rebuildPlaylistSections()
                 // Custom groups bypass the normal provider-order path. Rebuild an open group from
                 // its already-loaded lineup when names, hides or membership change: no panel fetch.
                 val group = _uiState.value.categories.firstOrNull {
@@ -400,11 +429,12 @@ class XtreamLiveGuideViewModel @Inject constructor(
                     if (seen[key] != revision && (key.kind == null || key.kind == "LIVE")) {
                         categoriesCache.remove(id)
                         channelsCache.keys.removeAll { it.startsWith("$id|") }
+                        sectionLoadStatus.remove(id)
                         account?.takeIf { it.id == id }?.let { acc ->
                             channelsJob?.cancel()
                             val token = accountCommitFence.activate(id)
                             loadCategoryColumn(acc, token)
-                        }
+                        } ?: rebuildPlaylistSections()
                     }
                 }
                 seen = revisions
@@ -488,6 +518,11 @@ class XtreamLiveGuideViewModel @Inject constructor(
      *  customGroups = emptyList(). Degrades to provider order on any error; never crashes. */
     private fun withCategoryOverlay(accountId: String?, rawCats: List<GuideCategory>): List<GuideCategory> {
         lastRawCategories = rawCats; lastCategoryAccountId = accountId
+        return applyCategoryOverlay(accountId, rawCats)
+    }
+
+    /** Pure version of [withCategoryOverlay] that never mutates the active account's tracking fields. */
+    private fun applyCategoryOverlay(accountId: String?, rawCats: List<GuideCategory>): List<GuideCategory> {
         val specials = listOf(
             GuideCategory(SEARCH_ID, "Search", GuideSpecial.SEARCH),
             // F03 (owner 2026-10-04): the favourites of EVERY playlist, in the synced order.
@@ -685,6 +720,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 val full = withCategoryOverlay(acc.id, rawCats)
                 val visible = filteredCategories(acc, full)
                 _uiState.update { it.copy(categories = visible) }
+                rebuildPlaylistSections()
                 // "All channels" was fetched+filtered under the OLD selections — rebuild it.
                 channelsCache.remove("${acc.id}|$ALL_ID")
                 val selectedId = _uiState.value.selectedCategoryId
@@ -697,10 +733,16 @@ class XtreamLiveGuideViewModel @Inject constructor(
             }
             return
         }
+        sectionCategoryJobs.remove(acc.id)?.cancel()
+        sectionLoadStatus.remove(acc.id)
         epgRequested.clear()
         epgFlushJob?.cancel()
         epgFlushJob = null
         pendingEpgUpdates.clear()
+        val keepPendingEnter = pendingAccountCategory?.first == acc.id
+        if (!keepPendingEnter && pendingAccountCategory != null) {
+            pendingAccountCategory = null
+        }
         _uiState.update {
             it.copy(
                 accountId = acc.id,
@@ -715,6 +757,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 actionError = null,
                 catchUpSupported = catchUp.supports(acc),
                 windowStartMs = GuideTimeTravel.liveWindowStartMs(System.currentTimeMillis()),
+                pendingCategoryEnter = if (keepPendingEnter) it.pendingCategoryEnter else null,
             )
         }
         // Cache hit: show the category column immediately without re-fetching. The cache keeps the RAW
@@ -722,15 +765,25 @@ class XtreamLiveGuideViewModel @Inject constructor(
         categoriesCache[acc.id]?.let { rawCats ->
             val full = withCategoryOverlay(acc.id, rawCats)
             val visible = filteredCategories(acc, full)
-            _uiState.update { it.copy(categories = visible, categoriesLoad = LoadStatus.Loaded) }
+            val requestedCatId = consumePendingCategoryFor(acc.id, visible)
+            val targetCatId = requestedCatId ?: defaultCategoryId(visible)
+            _uiState.update {
+                it.copy(
+                    categories = visible,
+                    categoriesLoad = LoadStatus.Loaded,
+                    pendingCategoryEnter = if (requestedCatId != null) requestedCatId else null,
+                )
+            }
+            rebuildPlaylistSections()
             selectCategoryFor(
                 acc = acc,
-                categoryId = defaultCategoryId(visible),
+                categoryId = targetCatId,
                 force = false,
                 token = accountToken,
             )
             return
         }
+        rebuildPlaylistSections()
         loadCategoryColumn(acc, accountToken)
     }
 
@@ -744,11 +797,17 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private fun loadCategoryColumn(acc: XtreamAccount, accountToken: LiveGuideAccountCommitToken) {
         categoriesJob?.cancel()
         _uiState.update { it.copy(categoriesLoad = BoundedLoad.begin(LoadSurface.HUB_CATEGORIES), error = null) }
+        rebuildPlaylistSections()
         categoriesJob = viewModelScope.launch {
             val outcome = BoundedLoad.run(
                 surface = LoadSurface.HUB_CATEGORIES,
                 progress = IptvImportProgress.of(acc.id),
-                onProgress = { loading -> if (isCurrentAccount(accountToken)) _uiState.update { it.copy(categoriesLoad = loading) } },
+                onProgress = { loading ->
+                    if (isCurrentAccount(accountToken)) {
+                        _uiState.update { it.copy(categoriesLoad = loading) }
+                        rebuildPlaylistSections()
+                    }
+                },
                 isEmpty = { it.isEmpty() },
                 cancelOnTimeout = acc.sourceType == XtreamAccount.SOURCE_XTREAM,
                 report = mapOf("source_type" to acc.sourceType, "section" to "live"),
@@ -759,13 +818,16 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 // Favorites / Recent still work offline, so the synthetic rows stay; the grid says why the
                 // provider's groups are missing and offers Retry.
                 val visible = filteredCategories(acc, withCategoryOverlay(acc.id, emptyList()))
+                if (pendingAccountCategory?.first == acc.id) pendingAccountCategory = null
                 _uiState.update {
                     it.copy(
                         categories = visible,
                         categoriesLoad = outcome.status,
                         error = failureText(acc, (outcome as? LoadOutcome.Failed)?.error),
+                        pendingCategoryEnter = null,
                     )
                 }
+                rebuildPlaylistSections()
                 return@launch
             }
             // Cache the RAW provider categories; the overlay (reorder/hide/rename) + synthetic rows are
@@ -774,11 +836,20 @@ class XtreamLiveGuideViewModel @Inject constructor(
             categoriesCache[acc.id] = rawCats
             val full = withCategoryOverlay(acc.id, rawCats)
             val visible = filteredCategories(acc, full)
-            _uiState.update { it.copy(categories = visible, categoriesLoad = outcome.status) }
+            val requestedCatId = consumePendingCategoryFor(acc.id, visible)
+            val targetCatId = requestedCatId ?: defaultCategoryId(visible)
+            _uiState.update {
+                it.copy(
+                    categories = visible,
+                    categoriesLoad = outcome.status,
+                    pendingCategoryEnter = if (requestedCatId != null) requestedCatId else null,
+                )
+            }
+            rebuildPlaylistSections()
             // Default to "All channels" so the guide isn't empty for a fresh account.
             selectCategoryFor(
                 acc = acc,
-                categoryId = defaultCategoryId(visible),
+                categoryId = targetCatId,
                 force = false,
                 token = accountToken,
             )
@@ -821,7 +892,12 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private fun onCatalogLanded(accountId: String) {
         categoriesCache.remove(accountId)
         channelsCache.keys.removeAll { it.startsWith("$accountId|") }
-        val acc = account?.takeIf { it.id == accountId } ?: return
+        sectionLoadStatus.remove(accountId)
+        val acc = account?.takeIf { it.id == accountId }
+        if (acc == null) {
+            rebuildPlaylistSections()
+            return
+        }
         channelsJob?.cancel()
         val token = accountCommitFence.activate(acc.id)
         loadCategoryColumn(acc, token)
@@ -847,10 +923,112 @@ class XtreamLiveGuideViewModel @Inject constructor(
         val visible = filteredCategories(acc, withCategoryOverlay(acc.id, lastRawCategories))
         val selectedId = _uiState.value.selectedCategoryId
         _uiState.update { it.copy(categories = visible) }
+        rebuildPlaylistSections()
         val categoriesLoad = _uiState.value.categoriesLoad
         val categoriesAvailable = categoriesLoad == LoadStatus.Loaded || categoriesLoad == LoadStatus.Empty
         if (visible.none { it.id == selectedId } && (selectedId != null || categoriesAvailable)) {
             selectVisibleCategory(acc, visible, token)
+        }
+    }
+
+    private fun consumePendingCategoryFor(accountId: String, visible: List<GuideCategory>): String? {
+        val pending = pendingAccountCategory?.takeIf { it.first == accountId } ?: return null
+        pendingAccountCategory = null
+        return visible.firstOrNull { it.id == pending.second }?.id
+    }
+
+    private fun rebuildPlaylistSections() {
+        val eligible = liveAccounts
+        if (eligible.size <= 1) {
+            if (_uiState.value.playlistSections.isNotEmpty()) {
+                _uiState.update { it.copy(playlistSections = emptyList()) }
+            }
+            return
+        }
+        val activeAcc = account
+        val currentState = _uiState.value
+        val sections = eligible.map { acc ->
+            val displayName = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(acc.name)
+            if (activeAcc != null && acc.id == activeAcc.id) {
+                GuidePlaylistSection(
+                    accountId = acc.id,
+                    accountName = displayName,
+                    categories = currentState.categories.filter {
+                        it.special != GuideSpecial.SEARCH && it.special != GuideSpecial.ALL_FAVORITES
+                    },
+                    loadStatus = currentState.categoriesLoad,
+                )
+            } else {
+                val rawCats = categoriesCache[acc.id]
+                val sectionCats = if (rawCats != null) {
+                    filteredCategories(acc, applyCategoryOverlay(acc.id, rawCats)).filter {
+                        it.special != GuideSpecial.SEARCH && it.special != GuideSpecial.ALL_FAVORITES
+                    }
+                } else {
+                    emptyList()
+                }
+                val status = sectionLoadStatus[acc.id]
+                    ?: if (rawCats != null) LoadStatus.Loaded else LoadStatus.Idle
+                GuidePlaylistSection(
+                    accountId = acc.id,
+                    accountName = displayName,
+                    categories = sectionCats,
+                    loadStatus = status,
+                )
+            }
+        }
+        _uiState.update { it.copy(playlistSections = sections) }
+    }
+
+    /**
+     * Loads a non-active playlist's live categories on demand when the user expands its collapsible
+     * header in the TiviMate-style left groups column. Populates [categoriesCache] so opening any
+     * group of that playlist switches instantaneously without touching the active playback/EPG state.
+     */
+    fun loadPlaylistSectionCategories(accountId: String, force: Boolean = false) {
+        if (accountId == account?.id) return
+        val targetAcc = liveAccounts.firstOrNull { it.id == accountId } ?: return
+        val expired = com.nuvio.tv.core.iptv.IptvCatalogFreshness.stale(
+            cacheCheckedAt[accountId], targetAcc.autoRefreshHours, System.currentTimeMillis(),
+        )
+        if (!force && !expired && categoriesCache.containsKey(accountId)) {
+            sectionLoadStatus[accountId] = LoadStatus.Loaded
+            rebuildPlaylistSections()
+            return
+        }
+        if (sectionCategoryJobs[accountId]?.isActive == true && !force) return
+        if (force) {
+            IptvPanelGuard.resetForAccount(targetAcc)
+            categoriesCache.remove(accountId)
+        } else if (expired) {
+            categoriesCache.remove(accountId)
+            channelsCache.keys.removeAll { it.startsWith("$accountId|") }
+        }
+        cacheCheckedAt[accountId] = System.currentTimeMillis()
+        sectionCategoryJobs[accountId]?.cancel()
+        sectionLoadStatus[accountId] = BoundedLoad.begin(LoadSurface.HUB_CATEGORIES)
+        rebuildPlaylistSections()
+        sectionCategoryJobs[accountId] = viewModelScope.launch {
+            val outcome = BoundedLoad.run(
+                surface = LoadSurface.HUB_CATEGORIES,
+                progress = IptvImportProgress.of(targetAcc.id),
+                onProgress = { loading ->
+                    if (liveAccounts.any { it.id == accountId }) {
+                        sectionLoadStatus[accountId] = loading
+                        rebuildPlaylistSections()
+                    }
+                },
+                isEmpty = { it.isEmpty() },
+                cancelOnTimeout = targetAcc.sourceType == XtreamAccount.SOURCE_XTREAM,
+                report = mapOf("source_type" to targetAcc.sourceType, "section" to "live_sidebar"),
+            ) { clientFactory.clientFor(targetAcc).liveCategories(targetAcc).getOrThrow() }
+            if (liveAccounts.none { it.id == accountId }) return@launch
+            val cats = outcome.valueOrNull()
+            if (cats != null) {
+                categoriesCache[accountId] = cats.map { GuideCategory(it.id, it.name) }
+            }
+            sectionLoadStatus[accountId] = outcome.status
+            rebuildPlaylistSections()
         }
     }
 
@@ -898,6 +1076,8 @@ class XtreamLiveGuideViewModel @Inject constructor(
         // automatic single retryOnce below deliberately does NOT reset.
         if (force) IptvPanelGuard.resetForAccount(acc)
         channelsJob?.cancel()
+        // The delayed EPG lookup holds an index into the previous category.
+        epgFocusJob?.cancel()
         windowPublishJob?.cancel()
         windowHistoryJob?.cancel()
         // Cache hit for a network-backed category: swap channels in directly, skipping the empty-list
@@ -1056,11 +1236,11 @@ class XtreamLiveGuideViewModel @Inject constructor(
         // The zapping lineup is ONE playlist's. F03's All favorites lists other playlists' favourites
         // too: those are left out of the lineup (choosing one switches the guide to its own playlist
         // first — requestCrossTune), so the published lineup stays this playlist's alone.
-        val ownChannels = channels.filter { it.contentId.startsWith(accountPrefix) }
         val profileId = profileManager.activeProfileId.value.takeIf { it > 0 } ?: return false
         livePlaylist.set(
             profileId = PlaybackProfileId(profileId.toString()),
-            channels = ownChannels.mapNotNull { channel ->
+            channels = channels.mapNotNull { channel ->
+                if (!channel.contentId.startsWith(accountPrefix)) return@mapNotNull null
                 XtreamLiveChannelIdentity.from(channel.contentId, channel.name, channel.logo)
             },
         )
@@ -1228,6 +1408,22 @@ class XtreamLiveGuideViewModel @Inject constructor(
     fun consumeSwitchAccountRequest() = _uiState.update { it.copy(switchAccountRequest = null) }
 
     fun consumePendingTune() = _uiState.update { it.copy(pendingTune = null) }
+
+    /**
+     * TiviMate-style cross-playlist group open: remember the requested category for [accountId],
+     * ask the host to switch the guide silently to that playlist, and enter its channel list once
+     * the category lands. Zero cross-playlist EPG/replay/zapping state mixing.
+     */
+    fun openCategoryInAccount(accountId: String, categoryId: String) {
+        if (accountId == account?.id) {
+            selectCategory(categoryId)
+            return
+        }
+        pendingAccountCategory = accountId to categoryId
+        _uiState.update { it.copy(switchAccountRequest = accountId, pendingCategoryEnter = categoryId) }
+    }
+
+    fun consumePendingCategoryEnter() = _uiState.update { it.copy(pendingCategoryEnter = null) }
 
     /** Add/remove a channel from the platform Library (same store as movies). */
     private val favoriteMutationMutex = kotlinx.coroutines.sync.Mutex()
@@ -1779,7 +1975,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
 
     companion object {
         private const val ALL_ID = "__all"
-        private const val ALL_FAVORITES_ID = "__allfav"
+        internal const val ALL_FAVORITES_ID = "__allfav"
         const val SEARCH_ID = "__search"
         /** Enough to scan by eye with a D-pad; a longer list means the query should be narrower. */
         private const val SEARCH_CAP = 300

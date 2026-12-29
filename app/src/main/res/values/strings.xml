@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="catalog_poster_rating_description">Catalog rating: %1$s out of 10</string>
     <string name="sub_startup_mode_on_demand">On demand</string>
     <string name="sub_startup_mode_on_demand_desc">Do not search add-on subtitles at startup. Search when you open the subtitles menu, then select a subtitle to enable it.</string>
@@ -3542,6 +3542,12 @@
     <string name="iptv_hub_account_fallback">Account</string>
     <string name="iptv_hub_choose_provider">Playlists</string>
     <string name="iptv_hub_provider_current">Current</string>
+    <string name="iptv_hub_all_playlists" tools:ignore="MissingTranslation">All playlists</string>
+    <string name="iptv_hub_all_playlists_subtitle" tools:ignore="MissingTranslation">Show all %1$d playlists together</string>
+    <string name="iptv_hub_all_playlists_count" tools:ignore="MissingTranslation">All (%1$d)</string>
+    <string name="iptv_hub_selected_playlists_count" tools:ignore="MissingTranslation">%1$d playlists</string>
+    <string name="iptv_hub_playlists_multi_subtitle" tools:ignore="MissingTranslation">Select one or more playlists to browse together.</string>
+    <string name="iptv_hub_apply_playlists" tools:ignore="MissingTranslation">Apply (%1$d)</string>
     <string name="iptv_hub_no_provider_title">No IPTV playlist yet</string>
     <string name="iptv_hub_no_provider_subtitle">Add your Xtream Codes portal or M3U URL to watch Live TV, Movies and Series.</string>
     <string name="iptv_hub_add_provider">Add IPTV playlist</string>

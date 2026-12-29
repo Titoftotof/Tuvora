@@ -101,6 +101,41 @@ class XtreamHubBoundedLoadTest {
         BoundedLoad.sink = realSink
     }
 
+    @Test
+    fun `prefetch releases evicted rows from UI while preserving the visible category`() = runTest(main.dispatcher) {
+        val categories = (1..45).map { XtreamCategory(it.toString(), "Category $it") }
+        delayedCategories = CompletableDeferred(categories)
+        val vm = hub()
+        runCurrent()
+        vm.loadCategory("1")
+        runCurrent()
+        for (id in 2..45) {
+            vm.prefetchCategory(id.toString())
+            runCurrent()
+        }
+
+        val state = vm.uiState.value
+        val limit = com.nuvio.tv.core.memory.MemoryTierPolicy.hubCategoryLimit(
+            com.nuvio.tv.core.memory.AppMemory.baseTier()
+        )
+        assertEquals(limit, state.itemsByCategory.size)
+        assertTrue("Active category retained", "1" in state.itemsByCategory)
+        assertTrue("Newest category retained", "45" in state.itemsByCategory)
+        assertFalse("Evicted row released", "2" in state.itemsByCategory)
+        assertFalse("Paging flag released", "2" in state.hasMoreByCategory)
+        assertFalse("Load state released", "2" in state.rowLoads)
+
+        val before = rowAsks
+        vm.loadCategory("1")
+        runCurrent()
+        assertEquals(before, rowAsks)
+        vm.loadCategory("2")
+        runCurrent()
+        assertEquals(before + 1, rowAsks)
+        assertEquals(LoadStatus.Loaded, vm.uiState.value.rowLoads["2"])
+        assertEquals(limit, vm.uiState.value.itemsByCategory.size)
+    }
+
     private fun hub(): XtreamHubViewModel {
         val store = mockk<XtreamAccountStore> { every { accounts } returns MutableStateFlow(listOf(account)) }
         val factory = mockk<IptvClientFactory> { every { clientFor(any()) } returns provider }

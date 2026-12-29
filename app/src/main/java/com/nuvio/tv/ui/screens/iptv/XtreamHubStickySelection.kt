@@ -27,3 +27,24 @@ internal fun resolveStickyAccount(
  */
 internal fun resolveStickySection(remembered: String?, fallback: XtreamSection): XtreamSection =
     XtreamSection.entries.firstOrNull { it.name == remembered } ?: fallback
+
+/**
+ * Multi-playlist selection resolver for VOD (Movies & Series).
+ *
+ * The in-session selection wins over the remembered set; disabled/deleted playlist ids are
+ * pruned; if nothing survives, falls back to [fallbackAccountId] (or the first enabled account).
+ */
+internal fun resolveStickyVodAccounts(
+    current: Set<String>,
+    remembered: Set<String>,
+    fallbackAccountId: String?,
+    accounts: List<XtreamAccount>,
+): Set<String> {
+    val enabledIds = accounts.filter { it.availableOnDevice }.map { it.id }.toSet()
+    if (enabledIds.isEmpty()) return emptySet()
+    val preferred = if (current.isNotEmpty()) current else remembered
+    val surviving = preferred.filterTo(LinkedHashSet()) { it in enabledIds }
+    if (surviving.isNotEmpty()) return surviving
+    val fallback = fallbackAccountId?.takeIf { it in enabledIds } ?: enabledIds.first()
+    return setOf(fallback)
+}

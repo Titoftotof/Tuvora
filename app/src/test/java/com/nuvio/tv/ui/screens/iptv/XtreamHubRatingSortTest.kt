@@ -164,9 +164,15 @@ class XtreamHubRatingSortTest {
         }
         val mdbListRepository = mockk<MDBListRepository>(relaxed = true) {
             every { isAvailable(any()) } returns true
-            coEvery { getPosterRatingsForTmdb(101, any()) } returns MDBListRatings(imdb = 6.0, tmdb = 62.0)
-            coEvery { getPosterRatingsForTmdb(202, any()) } returns MDBListRatings(imdb = 8.9, tmdb = 71.0)
-            coEvery { getPosterRatingsForTmdb(303, any()) } returns MDBListRatings(imdb = 7.4, tmdb = 88.0)
+            coEvery { getPosterRatingsForTmdbBatch(any(), mdbSettings) } coAnswers {
+                firstArg<List<com.nuvio.tv.data.repository.TmdbPosterLookup>>().associate { lookup ->
+                    lookup.key to when (lookup.tmdbId) {
+                        101 -> MDBListRatings(imdb = 6.0, tmdb = 62.0)
+                        202 -> MDBListRatings(imdb = 8.9, tmdb = 71.0)
+                        else -> MDBListRatings(imdb = 7.4, tmdb = 88.0)
+                    }
+                }
+            }
         }
 
         val vm = XtreamHubViewModel(
