@@ -147,7 +147,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             resolvedMimeType == MimeTypes.VIDEO_MP4
         val useChunkSessionSource = (useParallelConnections || mp4SessionMode) && !isHls && !isDash
         parallelStartupPrefetchUnlocked.set(!useChunkSessionSource)
-        val progressiveUpstreamFactory: DataSource.Factory = if (useChunkSessionSource) {
+        val networkProgressiveFactory: DataSource.Factory = if (useChunkSessionSource) {
             if (mp4SessionMode) {
                 Log.i(
                     "PlayerMediaSourceFactory",
@@ -187,6 +187,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         } else {
             httpDataSourceFactory
         }
+        // 12-18 / 12-19: a progressive VOD answer that is a page or XML/JSON error, not media, ends the open at once.
+        val progressiveUpstreamFactory: DataSource.Factory =
+            if (isHls || isDash) networkProgressiveFactory else NotMediaGuardDataSource.Factory(networkProgressiveFactory, url)
 
         // 2. VOD disk cache (opt-in).
         val useVodCache = ENABLE_VOD_CACHE && vodCacheEnabled && !isHls && !isDash && shouldUseVodCache(url)
@@ -711,6 +714,10 @@ private inline fun <reified T : Throwable> Throwable.findCause(): T? {
 
 private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        // A page or error doc instead of media (NotMediaGuardDataSource) answers the same way on every request: never re-asked.
+        if (loadErrorInfo.exception.findCause<NotMediaResponseException>() != null) {
+            return androidx.media3.common.C.TIME_UNSET
+        }
         val httpException = loadErrorInfo.exception.findCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
         if (httpException != null) {
             val code = httpException.responseCode

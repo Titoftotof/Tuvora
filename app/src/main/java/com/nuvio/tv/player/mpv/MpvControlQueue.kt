@@ -21,8 +21,9 @@ internal class MpvControlQueue(
     private val isCoreAlive: () -> Boolean,
 ) {
     private val exec = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "mpv-ctl")
+        Thread(runnable, "mpv-ctl").apply { isDaemon = true }
     }
+    @Volatile private var retired = false
 
     /**
      * Queue a guarded control write. No-ops if the core is not live now, and again (on the ctl thread)
@@ -30,22 +31,22 @@ internal class MpvControlQueue(
      */
     fun submit(block: () -> Unit) {
         val instanceId = currentInstanceId()
-        if (!isInitialized() || !isCoreAlive() || instanceId <= 0L) {
+        if (retired || !isInitialized() || !isCoreAlive() || instanceId <= 0L) {
             // Loud drop: a silently discarded control write here has already cost a field bug
             // (guide zaps that never loaded — the picture stayed on the previous channel with no
             // trace). Every gate decision must be visible in logcat.
             android.util.Log.w(
                 TAG,
-                "drop@submit init=${isInitialized()} coreAlive=${isCoreAlive()} instance=$instanceId"
+                "drop@submit retired=$retired init=${isInitialized()} coreAlive=${isCoreAlive()} instance=$instanceId"
             )
             return
         }
         runCatching {
             exec.execute {
-                if (!isCoreAlive() || currentInstanceId() != instanceId) {
+                if (retired || !isCoreAlive() || currentInstanceId() != instanceId) {
                     android.util.Log.w(
                         TAG,
-                        "drop@execute coreAlive=${isCoreAlive()} " +
+                        "drop@execute retired=$retired coreAlive=${isCoreAlive()} " +
                             "instance=${currentInstanceId()} (submitted=$instanceId)"
                     )
                     return@execute
@@ -64,9 +65,14 @@ internal class MpvControlQueue(
     }
 
     /**
-     * Queue the ordered teardown (unguarded — it runs the destroy itself, after any queued writes).
-     * Returns the [Future] so the caller can await completion before re-initializing on the same
-     * instance.
+     * Queue the ordered teardown (unguarded — it runs the destroy itself, after any queued writes)
+     * and retire this queue so no later write can touch a freed core and the daemon thread exits
+     * once teardown completes.
      */
-    fun submitTeardown(block: () -> Unit): Future<*> = exec.submit(block)
+    fun retire(block: () -> Unit): Future<*> {
+        retired = true
+        val future = exec.submit(block)
+        exec.shutdown()
+        return future
+    }
 }

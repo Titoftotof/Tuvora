@@ -2928,6 +2928,8 @@
     <string name="player_error_stream_rate_limited">\n\nTrop de requêtes vers la source du flux. Patientez un instant, puis réessayez.</string>
     <string name="player_error_stream_unavailable">\n\nLe serveur du flux est actuellement indisponible. Essayez une autre source.</string>
     <string name="player_error_source_invalid_content">Erreur de source&#160;: la source du flux a renvoyé un contenu invalide ou illisible. Le lien a peut-être expiré, ou le serveur a renvoyé une page d’erreur au lieu de la vidéo.\n\nEssayez une autre source. [%1$s]</string>
+    <string name="player_error_source_not_media">Cette source a renvoyé une page web au lieu de la vidéo. Le lien a peut-être expiré. Réessayez ou choisissez une autre source.</string>
+    <string name="player_error_source_error_message">Cette source a renvoyé un message d’erreur au lieu de la vidéo. Le lien a peut-être expiré. Réessayez ou choisissez une autre source.</string>
     <string name="player_error_decoder">Erreur de décodeur</string>
     <string name="player_error_unsupported_format">Ce flux utilise un format que votre appareil ne prend peut-être pas en charge. Essayez une autre source. [%1$s]</string>
     <string name="player_error_initialize_failed">Échec de l’initialisation du lecteur</string>

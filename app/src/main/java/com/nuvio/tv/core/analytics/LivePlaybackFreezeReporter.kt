@@ -126,6 +126,8 @@ internal class LivePlaybackFreezeReporter(
     private var lastAdvancedVideoTicks = 0L
     private var lastSeenVideoTicks = 0L
     private var lastVideoAdvanceAtMs = 0L
+    private var lastWantedAtMs = 0L
+    private var sawPauseSinceWanted = false
 
     private var freezeActive = false
     private var freezeKind: LivePlaybackFreezePolicy.Kind? = null
@@ -165,8 +167,32 @@ internal class LivePlaybackFreezeReporter(
         lastAdvancedVideoTicks = videoProgressTicks
         lastSeenVideoTicks = videoProgressTicks
         lastVideoAdvanceAtMs = nowMs
+        lastWantedAtMs = nowMs
+        sawPauseSinceWanted = false
         resetFreezeState()
         eventsThisSession = 0
+    }
+
+    /**
+     * Moves stall clocks past a pause or long background/process-freeze break so time away from
+     * the app never ages an open incident or triggers an instant false freeze on return
+     * (e4c4766 / d3dfec0).
+     */
+    private fun skipTimeAway(nowMs: Long) {
+        val gapMs = nowMs - lastWantedAtMs
+        lastWantedAtMs = nowMs
+        val shouldSkip = (sawPauseSinceWanted && gapMs > MAX_COUNTED_GAP_MS) ||
+            gapMs > MAX_BACKGROUND_GAP_MS
+        sawPauseSinceWanted = false
+        if (!shouldSkip) return
+        val awayMs = (gapMs - MAX_COUNTED_GAP_MS).coerceAtLeast(0L)
+        if (awayMs <= 0L) return
+        lastAdvanceAtMs = minOf(nowMs, lastAdvanceAtMs + awayMs)
+        lastBufferedAdvanceAtMs = minOf(nowMs, lastBufferedAdvanceAtMs + awayMs)
+        lastVideoAdvanceAtMs = minOf(nowMs, lastVideoAdvanceAtMs + awayMs)
+        if (freezeActive) {
+            freezeStartedAtMs = minOf(nowMs, freezeStartedAtMs + awayMs)
+        }
     }
 
     /**
@@ -185,8 +211,14 @@ internal class LivePlaybackFreezeReporter(
         hasVideoTrack: Boolean = false,
     ): LivePlaybackFreezePolicy.Decision {
         if (!armed) return LivePlaybackFreezePolicy.Decision.Idle
-        val bufferedAheadMs = (bufferedPositionMs - positionMs).coerceAtLeast(0L)
         lastSeenVideoTicks = videoProgressTicks
+        // A paused viewer does not spend the reconnect budget or age an open freeze incident (d3dfec0).
+        if (!wantsToPlay) {
+            sawPauseSinceWanted = true
+            return LivePlaybackFreezePolicy.Decision.Idle
+        }
+        skipTimeAway(nowMs)
+        val bufferedAheadMs = (bufferedPositionMs - positionMs).coerceAtLeast(0L)
 
         val decision = LivePlaybackFreezePolicy.evaluate(
             LivePlaybackFreezePolicy.Input(
@@ -408,6 +440,10 @@ internal class LivePlaybackFreezeReporter(
 
     companion object {
         private const val TAG = "LiveFreeze"
+        /** Maximum gap kept when resuming after a pause or background freeze (e4c4766 / d3dfec0). */
+        const val MAX_COUNTED_GAP_MS = 5_000L
+        /** Unpaused gap above which the process was backgrounded or frozen by the OS. */
+        const val MAX_BACKGROUND_GAP_MS = 30_000L
         const val EVENT = "live_playback_freeze"
 
         /** Emitted when the viewer taps Report Frozen on the terminal-freeze overlay. */

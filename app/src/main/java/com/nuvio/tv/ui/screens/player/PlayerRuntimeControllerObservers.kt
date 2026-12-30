@@ -36,6 +36,22 @@ internal fun PlayerRuntimeController.buildSubtitleFetchRequest(): SubtitleFetchR
     )
 }
 
+/**
+ * Whether anything beside the player may open the playing file's own link (such as the OpenSubtitles hash).
+ * Never for live, catch-up or IPTV / media-server streams: the extra request would spend a single-use link or
+ * the playlist's only connection, and the provider then cuts the film itself (SubtitleHashProbePolicy / fd56810).
+ */
+internal fun PlayerRuntimeController.mayRangeReadCurrentStream(): Boolean =
+    com.nuvio.tv.core.player.SubtitleHashProbePolicy.mayProbe(
+        url = currentStreamUrl,
+        contentId = contentId,
+        videoId = currentVideoId,
+        isLiveContent = com.nuvio.tv.core.player.SubtitleHashProbePolicy.isLivePlayback(contentType, isCatchUpPlayback),
+        isPanelHost = com.nuvio.tv.core.contracts.PlaybackTrustHosts::isPanelHost,
+        iptvId = livePlayback.classifier.refreshableIptvId(listOf(currentVideoId, contentId)),
+        isMatchedIptvSource = com.nuvio.tv.core.contracts.OwnSourcePolicy.isOwnStreamLabel(currentAddonName),
+    )
+
 internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
     onProgress: ((completed: Int, total: Int, addonName: String?) -> Unit)? = null
 ): List<Subtitle> {
@@ -46,8 +62,8 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
         .orEmpty()
     _uiState.update { it.copy(installedSubtitleAddonOrder = installedAddonOrder) }
 
-    // Compute hash lazily for providers that support OpenSubtitles-style matching.
-    if (currentVideoHash == null && currentStreamUrl.isNotBlank()) {
+    // Compute hash lazily for providers that support OpenSubtitles-style matching, never on IPTV/live streams.
+    if (currentVideoHash == null && mayRangeReadCurrentStream()) {
         val result = OpenSubtitlesHasher.compute(currentStreamUrl, currentHeaders)
         if (result != null) {
             currentVideoHash = result.hash

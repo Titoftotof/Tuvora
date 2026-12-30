@@ -76,6 +76,8 @@ internal fun PlayerRuntimeController.attemptStartupRecovery(
  * Decoder-init and DRM errors are considered fatal.
  */
 internal fun isRetryablePlaybackError(error: PlaybackException): Boolean {
+    // 12-18: a page or error doc instead of media answers the same on every request; re-asking only adds wait.
+    if (error.isNotMediaAnswer()) return false
     if (error.isDeterministicVideoCapabilityFailure()) return false
 
     return when (error.errorCode) {
@@ -172,6 +174,9 @@ internal fun isAudioTrackFailure(errorCode: Int, combinedMessage: String): Boole
         combinedMessage.contains("audiotrack write failed", ignoreCase = true)
 }
 
+/** The VOD source answered with a page or XML/JSON error instead of media ([NotMediaResponseException]). */
+internal fun PlaybackException.isNotMediaAnswer(): Boolean = findCauseOfType<NotMediaResponseException>() != null
+
 internal fun PlaybackException.findInvalidResponseCodeException(): HttpDataSource.InvalidResponseCodeException? {
     var current: Throwable? = cause
     while (current != null) {
@@ -206,6 +211,17 @@ internal fun PlaybackException.toDisplayMessage(context: android.content.Context
             statusText?.let { append(" $it") }
             append(" [$errorCodeName]")
             append(providerHint)
+        }
+    }
+
+    // 12-18: the source answered with a web page (or an empty page), not video (NotMediaGuardDataSource).
+    // 12-19: an XML/JSON error document is worded as an error message, not a web page.
+    findCauseOfType<NotMediaResponseException>()?.let { notMedia ->
+        return when (com.nuvio.tv.core.player.NotMediaResponsePolicy.wordingFor(notMedia.bodyClass)) {
+            com.nuvio.tv.core.player.NotMediaResponsePolicy.Wording.ERROR_MESSAGE ->
+                context.getString(com.nuvio.tv.R.string.player_error_source_error_message)
+            com.nuvio.tv.core.player.NotMediaResponsePolicy.Wording.WEB_PAGE ->
+                context.getString(com.nuvio.tv.R.string.player_error_source_not_media)
         }
     }
 

@@ -1,0 +1,3 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="probe.test" group-title="Test local",Tuvora Test Confidentialite
+https://iptv-test.invalid/live/TEST_TUVORA_98765/FAUX_PASSWORD_98765/101.ts

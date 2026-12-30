@@ -14,12 +14,12 @@ import android.util.AttributeSet
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import com.nuvio.tv.core.analytics.AppExitReporter
 import com.nuvio.tv.core.analytics.MpvVideoOutputSignal
 import com.nuvio.tv.data.local.MpvHardwareDecodeMode
 import com.nuvio.tv.data.local.SubtitleStyleSettings
-import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
@@ -30,6 +30,7 @@ import com.nuvio.tv.player.mpv.MpvPresentationFaultPolicy
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
@@ -38,17 +39,20 @@ import kotlin.math.roundToLong
 class NuvioMpvSurfaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
-) : BaseMPVView(context, attrs), MpvSurface {
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, MpvSurface {
 
+    @Volatile private var mpv: MPV = MPV()
     private var initialized = false
     private var hasQueuedInitialMedia = false
     private var lastMediaRequestKey: String? = null
     private var pendingInitialMediaUrl: String? = null
     private var pendingInitialStartOption: String? = null
-    @Volatile private var nativeCoreAlive = false
+    private var coreAliveFlag = AtomicBoolean(false)
     private var lifecycleInstanceId = 0L
-    // Read and written only by mpv-ctl.
+    // Read and written only by the active mpv-ctl thread.
     private var attachedSurface: Surface? = null
+    /** True after [renewSurface] hides the SurfaceView to drop a Surface held by a stuck retiring core. */
+    @Volatile private var awaitingRenewedSurface = false
 
     /**
      * Invoked (on mpv's event thread — hop before touching UI/player state) when a file unloads
@@ -63,19 +67,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     @Volatile override var onPlaybackEnded: ((MpvEndFileEvent) -> Unit)? = null
 
-    // All mpv control calls (property writes, loadfile, seeks, teardown) run here,
-    // serialized in submission order. mpv_set_property/mpv_command take the same core
-    // lock as reads: on a wedged live demuxer a lifecycle setPaused or a seek on the
-    // main thread blocks >5s → ANR (reproduced on mobile; same call shape here). Reads
-    // are lock-free via the property shadow; writes queue onto this thread.
-    // The mpv control thread lives in the fork-owned engine package; the lifecycle predicates come
-    // from this view (which owns initialized / nativeCoreAlive / the instance id).
-    private val controlQueue = com.nuvio.tv.player.mpv.MpvControlQueue(
-        currentInstanceId = { lifecycleInstanceId },
-        isInitialized = { initialized },
-        isCoreAlive = { nativeCoreAlive },
-    )
+    // Each mpv core gets its own control thread ("mpv-ctl") so a wedged demuxer/decoder
+    // teardown on a retiring core can never block a retry or the next film (b4b942f / 3a847c8).
+    private var controlQueue: com.nuvio.tv.player.mpv.MpvControlQueue = newControlQueue(coreAliveFlag)
     @Volatile private var pendingDestroy: Future<*>? = null
+
+    private fun newControlQueue(aliveFlag: AtomicBoolean): com.nuvio.tv.player.mpv.MpvControlQueue =
+        com.nuvio.tv.player.mpv.MpvControlQueue(
+            currentInstanceId = { lifecycleInstanceId },
+            isInitialized = { initialized },
+            isCoreAlive = { aliveFlag.get() },
+        )
 
     private fun ctl(block: () -> Unit) = controlQueue.submit(block)
     private var hardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
@@ -88,7 +90,15 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     // The mpv property shadow lives in the fork-owned engine package; the surface view reads these
     // lock-free instead of calling mpv_get_property on the main thread (ANR). See MpvPropertyShadow.
-    private val shadow = MpvPropertyShadow(onEndFile = { event ->
+    // Each MPV core gets its own shadow + log observer instance gated on `mpv === ownerCore` so a
+    // wedged retiring core that unblocks later can NEVER mutate the new film's shadow or fire a late
+    // end-file/error callback into the new playback session.
+    @Volatile private var shadow: MpvPropertyShadow = newPropertyShadow(ownerCore = null)
+    private val presentationFaultCount = AtomicLong(0L)
+    @Volatile private var presentationLogObserver: MPV.LogObserver = newPresentationLogObserver(ownerCore = null)
+
+    private fun newPropertyShadow(ownerCore: MPV?): MpvPropertyShadow = MpvPropertyShadow(onEndFile = { event ->
+        if (ownerCore == null || mpv !== ownerCore) return@MpvPropertyShadow
         // EOF/error retries may legitimately load the SAME live URL. Do not let request dedupe
         // swallow them. STOP is a user zap/loadfile-replace and already carries a different key;
         // QUIT is teardown, so neither should mutate the next request.
@@ -97,9 +107,10 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         }
         onPlaybackEnded?.invoke(event)
     })
-    private val presentationFaultCount = AtomicLong(0L)
-    private val presentationLogObserver = object : MPV.LogObserver {
+
+    private fun newPresentationLogObserver(ownerCore: MPV?): MPV.LogObserver = object : MPV.LogObserver {
         override fun logMessage(prefix: String, level: Int, text: String) {
+            if (ownerCore == null || mpv !== ownerCore) return
             if (MpvPresentationFaultPolicy.isPresentationFault(prefix, text)) {
                 val count = presentationFaultCount.incrementAndGet()
                 Log.w(TAG, "mpv presentation fault count=$count prefix=$prefix")
@@ -118,11 +129,12 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             holder.removeCallback(this)
             holder.addCallback(this)
         }
-        setSurfaceLayerVisible(true)
-        // A queued teardown from the previous session (releasePlayer) must finish before
-        // re-creating the core on the same MPV instance. Bound the wait so a wedged native
-        // destroy never ANRs the main thread; callers catch the IllegalStateException and can
-        // fail over to ExoPlayer or show a clean error.
+        // Wait briefly (MpvTeardown.BUDGET_MS) for a healthy retiring core to close before opening
+        // the next stream (keeps 1-connection IPTV providers happy). If the old core is wedged in a
+        // dead demuxer/decoder, do NOT throw or wedge future playback: drop the old Surface (which
+        // the stuck core may still hold, preventing a black screen on retry — d752571) and start a
+        // fresh MPV core on its own control thread while the stuck core finishes closing off Main.
+        var needsFreshSurface = false
         pendingDestroy?.let { destroyJob ->
             val waitStartedAtMs = SystemClock.elapsedRealtime()
             if (!destroyJob.isDone) {
@@ -133,79 +145,110 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
                     pendingDestroy = null
                 }
                 MpvDestroyWaitResult.TimedOut -> {
-                    // Keep pendingDestroy so a later retry observes completion if teardown unblocks.
                     val waitedMs = SystemClock.elapsedRealtime() - waitStartedAtMs
                     recordMpvStage("destroy_wait_timeout", destroyWaitMs = waitedMs, waitingInstances = 1)
-                    setSurfaceLayerVisible(false)
-                    throw IllegalStateException(
-                        "Previous native MPV core did not finish destruction within ${MPV_DESTROY_WAIT_TIMEOUT_MS}ms"
-                    )
+                    Log.w(TAG, "Previous libmpv core is still closing after ${waitedMs}ms; renewing Surface for fresh core")
+                    pendingDestroy = null
+                    needsFreshSurface = true
                 }
                 is MpvDestroyWaitResult.Failed -> {
+                    Log.w(TAG, "Previous libmpv core failed to close cleanly; renewing Surface for fresh core", result.cause)
                     pendingDestroy = null
-                    setSurfaceLayerVisible(false)
-                    throw IllegalStateException(
-                        "Previous native MPV core failed during destruction",
-                        result.cause
-                    )
+                    needsFreshSurface = true
                 }
                 MpvDestroyWaitResult.Interrupted -> {
-                    setSurfaceLayerVisible(false)
-                    throw IllegalStateException("Interrupted while waiting for previous native MPV core destruction")
+                    pendingDestroy = null
+                    needsFreshSurface = true
                 }
             }
         }
-        if (nativeCoreAlive) {
-            setSurfaceLayerVisible(false)
-            throw IllegalStateException("Previous native MPV core did not finish destruction")
+        if (needsFreshSurface) {
+            renewSurface()
+        } else {
+            setSurfaceLayerVisible(true)
         }
+        val freshCore = MPV()
+        val freshAlive = AtomicBoolean(false)
+        val freshShadow = newPropertyShadow(ownerCore = freshCore)
+        val freshLogObserver = newPresentationLogObserver(ownerCore = freshCore)
+        mpv = freshCore
+        coreAliveFlag = freshAlive
+        shadow = freshShadow
+        presentationLogObserver = freshLogObserver
+        controlQueue = newControlQueue(freshAlive)
+        attachedSurface = null
         // copyAssets re-writes fonts + cacert from assets and is slow on first run; skip it
         // once the marker file exists so repeat inits (e.g. the Live TV preview) don't block.
         if (!java.io.File(context.filesDir, "cacert.pem").exists()) {
             Utils.copyAssets(context)
         }
-        initialize(
+        initializeCore(
+            core = freshCore,
+            coreShadow = freshShadow,
+            coreLogObserver = freshLogObserver,
             configDir = context.filesDir.path,
             cacheDir = context.cacheDir.path
         )
-        // THE core-death fix (root-caused from library + mpv source, 2026-08-26):
-        // BaseMPVView.initialize() OVERWRITES idle with "once" AFTER initOptions() runs
-        // (mpv-android-lib v0.1.12 BaseMPVView.kt:38-39, "need to idle at least once for
-        // playFile() logic to work" — inherited from upstream mpv-android, whose lifecycle is
-        // one-Activity-one-core-finish-on-shutdown). Under idle=once the core QUITS when the
-        // first playlist finishes — and a dead channel's failed open (after `loadfile replace`
-        // cleared the playlist) IS a finished playlist (mp_play_files: quits iff
-        // player_idle_mode < 2; keep-open only masks AT_END_OF_FILE, never failed opens). One
-        // dead zap could therefore kill the core while our alive-flags said otherwise, and every
-        // later loadfile was silently inert. idle is runtime-settable (not in client.h's
-        // before-init list), so the LAST write wins — re-assert AFTER the library's overwrite,
-        // and verify: a core that is not idle=yes is a zap-session time bomb.
-        mpv.setOptionString("idle", "yes")
-        val idleNow = runCatching { mpv.getPropertyString("idle") }.getOrNull()
+        freshCore.setOptionString("idle", "yes")
+        val idleNow = runCatching { freshCore.getPropertyString("idle") }.getOrNull()
         if (idleNow != "yes") {
             Log.e(TAG, "mpv idle mode is '$idleNow' after re-assert — core WILL die on a dead channel")
         } else {
             Log.i(TAG, "mpv idle=yes verified post-init")
         }
         initialized = true
-        nativeCoreAlive = true
+        freshAlive.set(true)
         lifecycleInstanceId = NEXT_MPV_INSTANCE_ID.getAndIncrement()
         val active = ACTIVE_MPV_INSTANCES.incrementAndGet()
         updatePeakActiveInstances(active)
         recordMpvStage("initialized")
     }
 
+    private fun initializeCore(
+        core: MPV,
+        coreShadow: MpvPropertyShadow,
+        coreLogObserver: MPV.LogObserver,
+        configDir: String,
+        cacheDir: String,
+    ) {
+        core.create(context)
+        core.setOptionString("config", "yes")
+        core.setOptionString("config-dir", configDir)
+        for (opt in arrayOf("gpu-shader-cache-dir", "icc-cache-dir")) {
+            core.setOptionString(opt, cacheDir)
+        }
+        initOptions()
+        core.init()
+        postInitOptions()
+        // Could mess up VO init before surfaceCreated() is called.
+        core.setOptionString("force-window", "no")
+        holder.addCallback(this)
+        observeProperties(core, coreShadow, coreLogObserver)
+    }
+
+    /**
+     * A stuck retiring core keeps its hold on the Surface, and Android lets only one producer draw
+     * on it: a retry on the same Surface failed with "already connected" and played black (d752571).
+     * Hiding a SurfaceView with GONE drops its Surface; showing it makes a brand-new one.
+     */
+    private fun renewSurface() {
+        awaitingRenewedSurface = true
+        visibility = View.GONE
+        post { visibility = View.VISIBLE }
+    }
+
     override fun setMedia(url: String, headers: Map<String, String>, startPositionMs: Long) {
         ensureInitialized()
         val requestKey = buildMediaRequestKey(url = url, headers = headers) +
             "#start=${startPositionMs.coerceAtLeast(0L)}"
+        val surfaceReady = !awaitingRenewedSurface && holder.surface?.isValid == true
         // Zap trace (kept cheap + permanent): which branch a tune takes, so a silent no-op zap
         // (picture stays on the previous channel) is diagnosable from logcat in the field.
         Log.i(
             TAG,
             "setMedia: dedupe=${hasQueuedInitialMedia && requestKey == lastMediaRequestKey} " +
-                "hasQueued=$hasQueuedInitialMedia surfaceValid=${holder.surface?.isValid == true} " +
-                "init=$initialized coreAlive=$nativeCoreAlive host=${runCatching { android.net.Uri.parse(url).host }.getOrNull()}"
+                "hasQueued=$hasQueuedInitialMedia surfaceValid=$surfaceReady " +
+                "init=$initialized coreAlive=${coreAliveFlag.get()} host=${runCatching { android.net.Uri.parse(url).host }.getOrNull()}"
         )
         // Dedupe ONLY against a request that actually reached the core. A request parked on an
         // invalid surface (pendingInitialMediaUrl) never loaded — a repeat of it must be allowed
@@ -219,7 +262,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         val startOption = startPositionMs
             .takeIf { it > 0L }
             ?.let { String.format(Locale.US, "start=%.3f", it / 1000.0) }
-        if (startOption != null && holder.surface?.isValid == true) {
+        if (startOption != null && surfaceReady) {
             ensureSurfaceAttachedIfAlreadyAvailable()
             ctl { loadFileWithOptions(url, startOption) }
             hasQueuedInitialMedia = true
@@ -232,7 +275,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         } else if (hasQueuedInitialMedia) {
             pendingInitialMediaUrl = null
             pendingInitialStartOption = null
-            if (holder.surface?.isValid == true) {
+            if (surfaceReady) {
                 ensureSurfaceAttachedIfAlreadyAvailable()
                 ctl {
                     Log.i(TAG, "loadfile-> replace (zap)")
@@ -245,7 +288,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         } else {
             pendingInitialMediaUrl = null
             pendingInitialStartOption = null
-            if (holder.surface?.isValid == true) {
+            if (surfaceReady) {
                 ensureSurfaceAttachedIfAlreadyAvailable()
                 ctl { mpv.command("loadfile", url, "replace") }
             } else {
@@ -279,20 +322,21 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         // without created). Without this, a zap that parked waits forever and the picture stays
         // on the previous channel. surfaceCreated remains the normal consumption path; this is
         // the safety net, and it no-ops when nothing is parked.
-        if (pendingInitialMediaUrl != null && holder.surface?.isValid == true) {
+        if (!awaitingRenewedSurface && pendingInitialMediaUrl != null && holder.surface?.isValid == true) {
             surfaceCreated(holder)
         }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         val surface = holder.surface ?: return
+        awaitingRenewedSurface = false
         val url = pendingInitialMediaUrl
         val startOption = pendingInitialStartOption
         if (url != null) {
             pendingInitialMediaUrl = null
             pendingInitialStartOption = null
         }
-        // Do not call BaseMPVView: it attaches the Surface with blocking native calls on Main.
+        // Attach the Surface off Main on the core's own control thread.
         ctl {
             attachSurfaceInternal(surface)
             if (url != null && startOption != null) {
@@ -322,12 +366,12 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         recordMpvStage("surface_attached")
     }
 
-    private fun detachSurfaceInternal() {
-        if (attachedSurface == null) return
-        runCatching { mpv.setPropertyString("vo", "null") }
-        runCatching { mpv.setPropertyString("force-window", "no") }
-        runCatching { mpv.detachSurface() }
-        attachedSurface = null
+    private fun detachSurfaceInternal(core: MPV = mpv) {
+        if (core === mpv && attachedSurface == null) return
+        runCatching { core.setPropertyString("vo", "null") }
+        runCatching { core.setPropertyString("force-window", "no") }
+        runCatching { core.detachSurface() }
+        if (core === mpv) attachedSurface = null
     }
 
     /**
@@ -345,7 +389,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         applyHeaders(headers)
         pendingInitialMediaUrl = null
         pendingInitialStartOption = null
-        if (holder.surface?.isValid == true) {
+        if (!awaitingRenewedSurface && holder.surface?.isValid == true) {
             ensureSurfaceAttachedIfAlreadyAvailable()
             ctl { mpv.command("loadfile", url, "replace") }
         } else {
@@ -895,39 +939,46 @@ ctl {
         if (!initialized) return
         removeCallbacks(aspectReapplyRunnable)
         runCatching { holder.removeCallback(this) }
-        // Flip the guard first so readers/writers no-op, then tear down on the control
-        // thread: mpv_terminate_destroy joins the demuxer, which can hang on a dead
-        // network read — that hang used to land on the main thread (BACK during a stall).
+        // Flip the guard first so readers/writers no-op, then retire this core + its control
+        // thread: mpv_terminate_destroy joins the demuxer, which can hang on a dead network read —
+        // Back returns immediately and a later retry gets a brand-new MPV core + control thread.
         initialized = false
         val releaseStartedAtMs = SystemClock.elapsedRealtime()
         val instanceId = lifecycleInstanceId
+        val retiringMpv = mpv
+        val retiringQueue = controlQueue
+        val retiringAlive = coreAliveFlag
+        val retiringShadow = shadow
+        val retiringLogObserver = presentationLogObserver
+        // Detach this view's active shadow & log observer immediately so any late callback emitted
+        // by a wedged retiring core is completely isolated from future sessions.
+        shadow = newPropertyShadow(ownerCore = null)
+        presentationLogObserver = newPresentationLogObserver(ownerCore = null)
         recordMpvStage("release_started", instanceId = instanceId)
         val destroyCompletion = CompletableFuture<Unit>()
         pendingDestroy = destroyCompletion
         runCatching {
-            controlQueue.submitTeardown {
+            retiringQueue.retire {
                 var destroyed = false
                 try {
-                    // A single ordered teardown prevents stop/surface detach/destroy from racing
-                    // each other while the native core is releasing descriptors and buffers.
-                    runCatching { mpv.command("stop") }
-                    detachSurfaceInternal()
-                    runCatching { mpv.removeObserver(shadow) }
-                    runCatching { mpv.removeLogObserver(presentationLogObserver) }
-                    runCatching { mpv.destroy() }
+                    // Let go of the Surface first: past the budget it can be destroyed while the core is still closing.
+                    runCatching { retiringMpv.setPropertyString("vo", "null") }
+                    runCatching { retiringMpv.setPropertyString("force-window", "no") }
+                    runCatching { retiringMpv.detachSurface() }
+                    runCatching { retiringMpv.removeObserver(retiringShadow) }
+                    runCatching { retiringMpv.removeLogObserver(retiringLogObserver) }
+                    runCatching { retiringMpv.command("stop") }
+                    runCatching { retiringMpv.destroy() }
                         .onSuccess { destroyed = true }
                         .onFailure { Log.w(TAG, "Failed to destroy libmpv view cleanly: ${it.message}") }
                 } finally {
                     val waitMs = SystemClock.elapsedRealtime() - releaseStartedAtMs
+                    retiringAlive.set(false)
                     if (destroyed) {
-                        nativeCoreAlive = false
                         ACTIVE_MPV_INSTANCES.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
                         recordMpvStage("destroyed", waitMs, instanceId)
                         destroyCompletion.complete(Unit)
                     } else {
-                        // Do not unblock reinitialization if the previous native core may still
-                        // own descriptors or Surface buffers, but wake up any waiter immediately
-                        // with an explicit failure instead of leaving the future stuck forever.
                         recordMpvStage("destroy_failed", waitMs, instanceId)
                         destroyCompletion.completeExceptionally(
                             IllegalStateException("Previous native MPV core failed to destroy")
@@ -937,6 +988,7 @@ ctl {
             }
         }.onFailure { error ->
             Log.w(TAG, "Failed to queue libmpv destruction: ${error.message}")
+            retiringAlive.set(false)
             recordMpvStage("destroy_queue_failed", instanceId = instanceId)
             destroyCompletion.complete(Unit)
         }
@@ -974,14 +1026,14 @@ ctl {
     }
 
 
-    override fun initOptions() {
+    private fun initOptions() {
         mpv.setOptionString("profile", "fast")
         // B116: the library default (all=v) makes libmpv's native layer print "Playing: <url>" and
         // "Failed to open <url>." — provider credentials included — straight to logcat. Raw modules
         // that format URLs stay silent; decoder/output modules (and the presentation-fault lines the
         // log observer watches) remain. Policy + rationale: MpvLogLevelPolicy.
         mpv.setOptionString("msg-level", com.nuvio.tv.player.mpv.MpvLogLevelPolicy.MSG_LEVEL)
-        setVo("gpu")
+        mpv.setOptionString("vo", "gpu")
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
         mpv.setOptionString("user-agent", PlayerMediaSourceFactory.DEFAULT_USER_AGENT)
@@ -1044,20 +1096,23 @@ ctl {
         mpv.setOptionString("volume-max", MPV_MAX_VOLUME_PERCENT.toInt().toString())
     }
 
-    override fun postInitOptions() {
+    private fun postInitOptions() {
         mpv.setOptionString("save-position-on-quit", "no")
     }
 
-    override fun observeProperties() {
-        // Feed the property shadow (see fields above). PlayerRuntimeController still
+    private fun observeProperties(
+        core: MPV,
+        coreShadow: MpvPropertyShadow,
+        coreLogObserver: MPV.LogObserver,
+    ) {
+        // Feed the per-core property shadow (see fields above). PlayerRuntimeController still
         // polls, but the polls now read the shadow instead of the mpv core.
-        shadow.reset()
-        // releasePlayer() → ensureInitialized() re-runs this; don't double-register.
-        mpv.removeObserver(shadow)
-        mpv.addObserver(shadow)
+        coreShadow.reset()
+        core.removeObserver(coreShadow)
+        core.addObserver(coreShadow)
         presentationFaultCount.set(0L)
-        mpv.removeLogObserver(presentationLogObserver)
-        mpv.addLogObserver(presentationLogObserver)
+        core.removeLogObserver(coreLogObserver)
+        core.addLogObserver(coreLogObserver)
         val props = mapOf(
             "pause" to MPV.mpvFormat.MPV_FORMAT_FLAG,
             "paused-for-cache" to MPV.mpvFormat.MPV_FORMAT_FLAG,
@@ -1080,7 +1135,7 @@ ctl {
             "frame-drop-count" to MPV.mpvFormat.MPV_FORMAT_INT64,
             "vo-delayed-frame-count" to MPV.mpvFormat.MPV_FORMAT_INT64,
         )
-        props.forEach { (name, format) -> mpv.observeProperty(name, format) }
+        props.forEach { (name, format) -> core.observeProperty(name, format) }
     }
 
     private fun setSurfaceLayerVisible(visible: Boolean) {
@@ -1177,7 +1232,7 @@ ctl {
 
     companion object {
         private const val TAG = "NuvioMpvSurfaceView"
-        private const val MPV_DESTROY_WAIT_TIMEOUT_MS = MpvDestroyWait.DEFAULT_TIMEOUT_MS
+        private const val MPV_DESTROY_WAIT_TIMEOUT_MS = MpvTeardown.BUDGET_MS
         private const val MPV_DESTROY_WATCHDOG_MS = 20_000L
         private val NEXT_MPV_INSTANCE_ID = AtomicLong(1L)
         private val ACTIVE_MPV_INSTANCES = AtomicInteger(0)

@@ -151,4 +151,78 @@ class LivePlaybackFreezeReporterTest {
         // fleet has been read with this meaning since the detector shipped.
         assertEquals(2_000L, events.single().second["frozen_ms"])
     }
+
+    @Test
+    fun `time away from the app is not counted as a stall (e4c4766)`() {
+        reporter.onLivePlaybackStarted(profile = profile(), nowMs = 0L, positionMs = 0L, videoProgressTicks = 10L)
+        // Playing normally for 20s.
+        var t = 0L
+        var ticks = 10L
+        repeat(40) {
+            t += 500L
+            ticks += 15L
+            sample(nowMs = t, ticks = ticks)
+        }
+        // App frozen in background for 2 hours.
+        t += 2 * 60 * 60_000L
+        val onReturn = reporter.onSample(
+            nowMs = t,
+            positionMs = 20_000L,
+            bufferedPositionMs = 20_000L,
+            state = LivePlaybackFreezePolicy.PlaybackState.BUFFERING,
+            wantsToPlay = true,
+            rebufferCount = 0,
+            rebufferTotalMs = 0L,
+            videoProgressTicks = ticks,
+            hasVideoTrack = true,
+        )
+        assertEquals("first sample back must not immediately fail/stall", LivePlaybackFreezePolicy.Decision.Idle, onReturn)
+    }
+
+    @Test
+    fun `a pause during or after a freeze does not keep reconnecting or age the incident (d3dfec0)`() {
+        reporter.onLivePlaybackStarted(profile = profile(), nowMs = 0L, positionMs = 1_000L)
+        // Stall starts at 7s.
+        val started = reporter.onSample(
+            nowMs = 7_000L,
+            positionMs = 1_000L,
+            bufferedPositionMs = 1_000L,
+            state = LivePlaybackFreezePolicy.PlaybackState.BUFFERING,
+            wantsToPlay = true,
+            rebufferCount = 0,
+            rebufferTotalMs = 0L,
+        )
+        assertEquals(LivePlaybackFreezePolicy.Decision.Start(LivePlaybackFreezePolicy.Kind.STALLED), started)
+
+        // Viewer pauses for 2 minutes: reporter must return Idle (no reconnects while paused).
+        var t = 7_000L
+        repeat(240) {
+            t += 500L
+            val pausedDecision = reporter.onSample(
+                nowMs = t,
+                positionMs = 1_000L,
+                bufferedPositionMs = 1_000L,
+                state = LivePlaybackFreezePolicy.PlaybackState.READY,
+                wantsToPlay = false,
+                rebufferCount = 0,
+                rebufferTotalMs = 0L,
+            )
+            assertEquals(LivePlaybackFreezePolicy.Decision.Idle, pausedDecision)
+        }
+
+        // Viewer resumes and stream recovers 1s later: reported frozen_ms must NOT include the 2-minute pause.
+        t += 1_000L
+        val resumed = reporter.onSample(
+            nowMs = t,
+            positionMs = 2_000L,
+            bufferedPositionMs = 5_000L,
+            state = LivePlaybackFreezePolicy.PlaybackState.READY,
+            wantsToPlay = true,
+            rebufferCount = 0,
+            rebufferTotalMs = 0L,
+        )
+        assertEquals(LivePlaybackFreezePolicy.Decision.Recover, resumed)
+        val frozenMs = events.single().second["frozen_ms"] as Long
+        assertTrue("frozen_ms=$frozenMs should exclude the 2-minute pause", frozenMs <= 10_000L)
+    }
 }

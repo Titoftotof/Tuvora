@@ -525,6 +525,24 @@ class XtreamMatchIndex internal constructor(
         }
     }
 
+    /**
+     * The live lineup a cursor row at a time, in panel order: [sink] gets (sid, name, epg_channel_id, tv_archive)
+     * and the row is garbage after it — the lineup never exists in heap as one list. Returns the delivered count.
+     */
+    suspend fun forEachLiveRow(provider: String, sink: (sid: Int, name: String, epgId: String?, hasArchive: Boolean) -> Unit): Int = withContext(Dispatchers.IO) {
+        var n = 0
+        db.rawQuery(
+            "SELECT sid, name, epg_id, tv_archive FROM items WHERE provider = ? AND kind = ? ORDER BY pos, sid",
+            arrayOf(cachePlaylistKey(provider), MatchKind.LIVE.slug),
+        ).use { c ->
+            while (c.moveToNext()) {
+                sink(c.getInt(0), c.getProtectedString(1), if (c.isNull(2)) null else c.getProtectedString(2), c.getLong(3) > 0)
+                n++
+            }
+        }
+        n
+    }
+
     /** One live channel's canon-v1 entity id (the key a manual guide pick is stored under, F14). */
     suspend fun liveEntityIdFor(provider: String, sid: Int): String? = withContext(Dispatchers.IO) {
         db.rawQuery(
@@ -949,11 +967,40 @@ class XtreamMatchIndex internal constructor(
     }
 
     /** Substring name search over the indexed catalog — backs the IPTV rows in Search. */
-    suspend fun searchByName(provider: String, kind: MatchKind, query: String, limit: Int): List<IndexedItem> = withContext(Dispatchers.IO) {
-        db.rawQuery(
-            "SELECT sid, name, year, tmdb, ext, poster, category_id, epg_id, tv_archive, rating FROM items WHERE provider = ? AND kind = ? AND name LIKE '%' || ? || '%' LIMIT ?",
-            arrayOf(cachePlaylistKey(provider), kind.slug, query, limit.toString())
-        ).use { c ->
+    suspend fun searchByName(provider: String, kind: MatchKind, query: String, limit: Int): List<IndexedItem> =
+        searchByName(provider, kind, listOf(query), limit, emptySet())
+
+    /**
+     * Multi-token substring name search over the indexed catalog, optionally excluding hidden category ids
+     * directly in SQLite before [limit] is applied so large playlists never truncate multi-word hits behind
+     * 1,000 single-word or hidden-group rows.
+     */
+    suspend fun searchByName(
+        provider: String,
+        kind: MatchKind,
+        tokens: List<String>,
+        limit: Int,
+        excludedCategoryIds: Set<String> = emptySet(),
+    ): List<IndexedItem> = withContext(Dispatchers.IO) {
+        val effectiveTokens = tokens.filter { it.isNotEmpty() }
+        if (effectiveTokens.isEmpty()) return@withContext emptyList()
+        val sql = StringBuilder("SELECT sid, name, year, tmdb, ext, poster, category_id, epg_id, tv_archive, rating FROM items WHERE provider = ? AND kind = ?")
+        val args = ArrayList<String>(effectiveTokens.size + excludedCategoryIds.size + 3)
+        args.add(cachePlaylistKey(provider))
+        args.add(kind.slug)
+        for (token in effectiveTokens) {
+            sql.append(" AND name LIKE '%' || ? || '%'")
+            args.add(token)
+        }
+        if (excludedCategoryIds.isNotEmpty() && excludedCategoryIds.size <= 200) {
+            sql.append(" AND (category_id IS NULL OR category_id NOT IN (")
+            sql.append(List(excludedCategoryIds.size) { "?" }.joinToString(","))
+            sql.append("))")
+            args.addAll(excludedCategoryIds)
+        }
+        sql.append(" LIMIT ?")
+        args.add(limit.toString())
+        db.rawQuery(sql.toString(), args.toTypedArray()).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     add(

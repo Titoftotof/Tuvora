@@ -689,6 +689,23 @@ class IptvContentDb internal constructor(
         }
     }
 
+    /**
+     * Every channel of the playlist, a cursor row at a time, in playlist order: [sink] gets (sid, name, tvg-id,
+     * has-archive) and the row is garbage after it — the lineup never exists in heap as one list (a p90 lineup is
+     * ~57k channels). Returns how many rows were delivered.
+     */
+    suspend fun forEachChannelRow(playlistId: String, sink: (sid: Int, name: String, tvgId: String?, hasArchive: Boolean) -> Unit): Int = withContext(Dispatchers.IO) {
+        val (where, args) = catFilter(playlistId, null)
+        var n = 0
+        db.rawQuery("SELECT sid, name, tvg_id, tv_archive FROM channels WHERE $where ORDER BY ord, sid", args).use { c ->
+            while (c.moveToNext()) {
+                sink(c.getInt(0), c.getProtectedString(1), c.getStringOrNull(2), c.getInt(3) > 0)
+                n++
+            }
+        }
+        n
+    }
+
     /** [categoryId] null = every channel in the playlist. */
     suspend fun channelsFor(playlistId: String, categoryId: String?): List<ContentChannel> = withContext(Dispatchers.IO) {
         val (where, args) = catFilter(playlistId, categoryId)
@@ -858,11 +875,39 @@ class IptvContentDb internal constructor(
     }
 
     /** Substring name search within a content type (backs the IPTV rows in Search). */
-    suspend fun searchChannels(playlistId: String, query: String, limit: Int): List<ContentChannel> = withContext(Dispatchers.IO) {
-        db.rawQuery(
-            "SELECT sid, name, logo, tvg_id, category_id, url FROM channels WHERE playlist_id = ? AND $gen AND name LIKE '%' || ? || '%' LIMIT ?",
-            arrayOf(cachePlaylistKey(playlistId), cachePlaylistKey(playlistId), query, limit.toString())
-        ).use { c ->
+    suspend fun searchChannels(playlistId: String, query: String, limit: Int): List<ContentChannel> =
+        searchChannels(playlistId, listOf(query), limit, emptySet())
+
+    /**
+     * Multi-token substring name search over stored live channels, optionally excluding hidden category ids
+     * directly in SQLite before [limit] is applied.
+     */
+    suspend fun searchChannels(
+        playlistId: String,
+        tokens: List<String>,
+        limit: Int,
+        excludedCategoryIds: Set<String> = emptySet(),
+    ): List<ContentChannel> = withContext(Dispatchers.IO) {
+        val effectiveTokens = tokens.filter { it.isNotEmpty() }
+        if (effectiveTokens.isEmpty()) return@withContext emptyList()
+        val key = cachePlaylistKey(playlistId)
+        val sql = StringBuilder("SELECT sid, name, logo, tvg_id, category_id, url FROM channels WHERE playlist_id = ? AND $gen")
+        val args = ArrayList<String>(effectiveTokens.size + excludedCategoryIds.size + 3)
+        args.add(key)
+        args.add(key)
+        for (token in effectiveTokens) {
+            sql.append(" AND name LIKE '%' || ? || '%'")
+            args.add(token)
+        }
+        if (excludedCategoryIds.isNotEmpty() && excludedCategoryIds.size <= 200) {
+            sql.append(" AND (category_id IS NULL OR category_id NOT IN (")
+            sql.append(List(excludedCategoryIds.size) { "?" }.joinToString(","))
+            sql.append("))")
+            args.addAll(excludedCategoryIds)
+        }
+        sql.append(" LIMIT ?")
+        args.add(limit.toString())
+        db.rawQuery(sql.toString(), args.toTypedArray()).use { c ->
             buildList { while (c.moveToNext()) add(ContentChannel(c.getInt(0), c.getProtectedString(1), c.getStringOrNull(2), c.getStringOrNull(3), c.getStringOrNull(4), c.getProtectedString(5))) }
         }
     }

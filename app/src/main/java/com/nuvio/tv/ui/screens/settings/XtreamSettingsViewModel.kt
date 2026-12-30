@@ -899,32 +899,37 @@ class XtreamSettingsViewModel @Inject constructor(
                 cancelOnTimeout = account.isXtream(),
                 report = mapOf("source_type" to account.sourceType, "row" to "hidden_items"),
             ) {
-                val overlay = overlayRepository.freshSnapshot()
-                val source = clientFactory.clientFor(account)
-                val channels = if (overlay.channels.values.any { it.hidden }) {
-                    source.liveChannels(account).getOrThrow().map {
-                        com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.CatalogChannel(
-                            com.nuvio.tv.core.iptv.identity.IptvIdentity.entityId(account.id, it.name, it.epgChannelId), it.name,
-                        )
-                    }
-                } else emptyList()
-                val categories = if (overlay.categories.values.any { it.hidden }) {
-                    listOf(XtreamAccount.TYPE_LIVE, XtreamAccount.TYPE_MOVIES, XtreamAccount.TYPE_SERIES).flatMap { type ->
-                        val read = when (type) {
-                            XtreamAccount.TYPE_LIVE -> source.liveCategories(account)
-                            XtreamAccount.TYPE_MOVIES -> source.vodCategories(account)
-                            else -> source.seriesCategories(account)
-                        }
-                        // Live groups are what TV hides (MENU in the guide): failing to read them fails the
-                        // list. A VOD/series list some portals cannot serve at all must not block the rest.
-                        (if (type == XtreamAccount.TYPE_LIVE) read.getOrThrow() else read.getOrDefault(emptyList())).map {
-                            com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.CatalogCategory(
-                                type, com.nuvio.tv.core.iptv.identity.IptvIdentity.categoryKey(account.id, type, it.name), it.name,
+                // Hash channel/category identities off Main: on large Xtream/Stalker lineups, running
+                // IptvIdentity.entityId() (SHA-256) across tens of thousands of channels on viewModelScope
+                // blocks the main thread and triggers an ANR (cf. 8dda482 / 215732e).
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val overlay = overlayRepository.freshSnapshot()
+                    val source = clientFactory.clientFor(account)
+                    val channels = if (overlay.channels.values.any { it.hidden }) {
+                        source.liveChannels(account).getOrThrow().map {
+                            com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.CatalogChannel(
+                                com.nuvio.tv.core.iptv.identity.IptvIdentity.entityId(account.id, it.name, it.epgChannelId), it.name,
                             )
                         }
-                    }
-                } else emptyList()
-                com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.hiddenItems(channels, categories, overlay)
+                    } else emptyList()
+                    val categories = if (overlay.categories.values.any { it.hidden }) {
+                        listOf(XtreamAccount.TYPE_LIVE, XtreamAccount.TYPE_MOVIES, XtreamAccount.TYPE_SERIES).flatMap { type ->
+                            val read = when (type) {
+                                XtreamAccount.TYPE_LIVE -> source.liveCategories(account)
+                                XtreamAccount.TYPE_MOVIES -> source.vodCategories(account)
+                                else -> source.seriesCategories(account)
+                            }
+                            // Live groups are what TV hides (MENU in the guide): failing to read them fails the
+                            // list. A VOD/series list some portals cannot serve at all must not block the rest.
+                            (if (type == XtreamAccount.TYPE_LIVE) read.getOrThrow() else read.getOrDefault(emptyList())).map {
+                                com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.CatalogCategory(
+                                    type, com.nuvio.tv.core.iptv.identity.IptvIdentity.categoryKey(account.id, type, it.name), it.name,
+                                )
+                            }
+                        }
+                    } else emptyList()
+                    com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy.hiddenItems(channels, categories, overlay)
+                }
             }
             _uiState.update { it.copy(hiddenItems = outcome.valueOrNull(), hiddenItemsLoad = outcome.status) }
         }

@@ -1578,8 +1578,12 @@ internal fun PlayerRuntimeController.initializePlayer(
                         // (debrid caching streams mislabel their container).
                         handleParsingErrorFallback(error)
 
+                        // 12-18: a page/error doc instead of media would be the same answer to the other engine;
+                        // skip the engine failover (auto-retry skips it too via isRetryablePlaybackError).
+                        val notMediaAnswer = error.isNotMediaAnswer()
+
                         // ── Main Engine Failover ──
-                        if (maybeAutoSwitchInternalPlayerOnStartupError(detailedError = detailedError, allowEngineFailover = allowEngineFailover)) {
+                        if (maybeAutoSwitchInternalPlayerOnStartupError(detailedError = detailedError, allowEngineFailover = allowEngineFailover && !notMediaAnswer)) {
                             return
                         }
                         if (attemptAutoRetry(error, detailedError)) {

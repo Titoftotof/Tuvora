@@ -19,6 +19,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import com.nuvio.tv.core.memory.AppMemory
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,7 +27,9 @@ import javax.inject.Singleton
  * Lets Xtream content show up in the platform search. Xtream panels have NO search
  * endpoint. Movies + series are served from the persistent SQLite match index (the same
  * one TMDB->stream matching builds: FULL catalog — no 40k RAM cap — 24h TTL, survives
- * restarts). Live channels aren't in that index, so they keep the fetch-once RAM path.
+ * restarts). Live channels are read the same way, a few matching rows at a time: Xtream from the
+ * match index's LIVE rows, M3U and Stalker from IptvContentDb (IptvLiveSearchSourcePolicy). No
+ * playlist's whole lineup is ever held in RAM by search.
  */
 @Singleton
 class XtreamSearchIndex @Inject constructor(
@@ -51,14 +54,18 @@ class XtreamSearchIndex @Inject constructor(
 
     data class Results(val channels: List<Hit>, val movies: List<Hit>, val series: List<Hit>)
 
-    private val liveCache = ConcurrentHashMap<String, List<XtreamChannel>>()
     /** "accountId|type" -> category names, read only when the overlay hides some category (F01). */
     private val categoryNameCache = ConcurrentHashMap<String, List<IptvHiddenItemsPolicy.NamedCategory>>()
 
     /** Drop one account's session cache (account removed or its credentials replaced). */
     fun evict(accountId: String) {
-        liveCache.remove(accountId)
         categoryNameCache.keys.removeAll { it.startsWith("$accountId|") }
+    }
+
+    init {
+        AppMemory.registry.register("xtream_search_category_names", APPROX_CATEGORY_NAMES_BYTES, priority = 1) {
+            categoryNameCache.clear()
+        }
     }
 
     /** Category ids of [type] the overlay hides for [acc]; names are fetched once per session. */
@@ -89,15 +96,52 @@ class XtreamSearchIndex @Inject constructor(
     }
 
     /** F01: live hits ranked by [IptvChannelSearchPolicy], without hidden channels or channels of hidden groups. */
-    private suspend fun visibleLiveHits(
-        acc: XtreamAccount, q: String, overlay: OverlaySnapshot, candidates: Sequence<XtreamChannel>,
+    private fun visibleLiveHits(
+        acc: XtreamAccount, q: String, overlay: OverlaySnapshot, hiddenCategoryIds: Set<String>, candidates: List<XtreamChannel>,
     ): List<XtreamChannel> = IptvHiddenItemsPolicy.visibleHits(
-        IptvChannelSearchPolicy.search(candidates.filter { IptvChannelSearchPolicy.matches(q, it.name) }.toList(), q) { it.name },
-        hiddenCategoryIds(acc, XtreamAccount.TYPE_LIVE, overlay.categories),
+        IptvChannelSearchPolicy.search(candidates, q) { it.name },
+        hiddenCategoryIds,
         overlay.channels,
         categoryOf = { it.categoryId },
         entityOf = { IptvIdentity.entityId(acc.id, it.name, it.epgChannelId) },
     )
+
+    /**
+     * The live channels of one Xtream or Stalker playlist matching every query token, read from
+     * SQLite ([IptvLiveSearchSourcePolicy]) — at most [scan] rows, never the whole lineup, with hidden
+     * groups already excluded in SQL before the scan cap. Empty while an Xtream live index is still
+     * building (the warm-up in [ensureLoaded] started it) and when a Stalker portal's lineup is
+     * unavailable (logged; the next search asks again — nothing is cached).
+     */
+    private suspend fun liveCandidates(
+        acc: XtreamAccount,
+        q: String,
+        scan: Int,
+        excludedCategoryIds: Set<String>,
+    ): List<XtreamChannel> {
+        val tokens = IptvLiveSearchSourcePolicy.probeTokens(q)
+        val builtAt = if (acc.isXtream()) matchIndex.builtAt(acc.id, MatchKind.LIVE) else null
+        return when (IptvLiveSearchSourcePolicy.decide(acc.sourceType, acc.isM3UBacked(), builtAt)) {
+            IptvLiveSearchSourcePolicy.Source.XTREAM_INDEX ->
+                matchIndex.searchByName(acc.id, MatchKind.LIVE, tokens, scan, excludedCategoryIds).map { r ->
+                    XtreamChannel(
+                        streamId = r.sid, name = r.name, logo = r.poster, epgChannelId = r.epgId,
+                        categoryId = r.categoryId, hasArchive = r.hasArchive,
+                        streamUrl = xtreamClient.buildStreamUrl(acc, "live", r.sid, "ts"),
+                    )
+                }
+            IptvLiveSearchSourcePolicy.Source.STALKER_CONTENT_DB ->
+                runCatching { clientFactory.stalker().searchLiveChannels(acc, tokens, scan, excludedCategoryIds) }
+                    .onFailure { e ->
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        Log.w(TAG, "live lineup for ${acc.name} unavailable; no live hits this search", e)
+                    }
+                    .getOrDefault(emptyList())   // Legit fallback: global search skips the playlist and says nothing is cached.
+            IptvLiveSearchSourcePolicy.Source.XTREAM_INDEX_PENDING -> emptyList()
+            // M3U is searched by searchM3U; never reached from here.
+            IptvLiveSearchSourcePolicy.Source.M3U_CONTENT_DB -> emptyList()
+        }.let { rows -> ChannelSeparatorPolicy.withoutSeparators(rows, { it.name }, { it.epgChannelId }, { it.hasArchive }) }
+    }
 
     private suspend fun ensureLoaded() = coroutineScope {
         val accounts = store.accounts.first().filter { it.availableOnDevice }
@@ -112,11 +156,11 @@ class XtreamSearchIndex @Inject constructor(
                     return@async
                 }
                 // Disabled content types and explicit-empty selections are skipped entirely
-                // (not fetched, not indexed).
-                if (acc.searchIncludesType(XtreamAccount.TYPE_LIVE) && !liveCache.containsKey(acc.id)) {
-                    val live = clientFactory.clientFor(acc).liveChannels(acc).getOrDefault(emptyList())
-                    liveCache[acc.id] = live
-                    Log.d(TAG, "indexed live=${live.size} for ${acc.name}")
+                // (not fetched, not indexed). Live channels are never fetched whole for search: Xtream's
+                // live index is streamed into SQLite (a built one returns at once; a building one fills in
+                // on a later search), Stalker's lineup is ensured inside its own query.
+                if (acc.isXtream() && acc.searchIncludesType(XtreamAccount.TYPE_LIVE)) {
+                    withTimeoutOrNull(INDEX_WAIT_MS) { resolver.ensureIndexed(acc, MatchKind.LIVE) }
                 }
                 // a cold index build (huge catalogs) shouldn't stall a keystroke forever;
                 // a built index responds instantly, a building one fills in on a later search.
@@ -146,10 +190,16 @@ class XtreamSearchIndex @Inject constructor(
             if (acc.isM3UBacked()) { searchM3U(acc, q, overlay, channels, movies, series); continue }
             // Live hits carry a categoryId -> category selections filter them per item; a
             // disabled content type (or an explicit "Deselect All") contributes nothing.
-            if (acc.searchIncludesType(XtreamAccount.TYPE_LIVE)) visibleLiveHits(
-                acc, q, overlay,
-                liveCache[acc.id].orEmpty().asSequence().filter { acc.allowsCategory(XtreamAccount.TYPE_LIVE, it.categoryId) },
-            ).take(PER_ACCOUNT).forEach { ch ->
+            if (acc.searchIncludesType(XtreamAccount.TYPE_LIVE)) {
+                val hiddenLive = hiddenCategoryIds(acc, XtreamAccount.TYPE_LIVE, overlay.categories)
+                visibleLiveHits(
+                    acc, q, overlay, hiddenLive,
+                    liveCandidates(
+                        acc, q,
+                        maxOf(scanLimit(acc, XtreamAccount.TYPE_LIVE), IptvSourceCategoryPolicy.FILTERED_SCAN_LIMIT),
+                        hiddenLive,
+                    ).filter { acc.allowsCategory(XtreamAccount.TYPE_LIVE, it.categoryId) },
+                ).take(PER_ACCOUNT).forEach { ch ->
                     val id = XtreamItemRegistry.liveId(acc.id, ch.streamId)
                     registry.register(
                         XtreamResolvedItem(
@@ -159,6 +209,7 @@ class XtreamSearchIndex @Inject constructor(
                     )
                     channels += Hit(id, ch.name, ch.logo, isLive = true, streamUrl = ch.streamUrl, detailType = "tv")
                 }
+            }
             // Movies/series (B19): the playlist's in-app content-type toggles and category selections
             // filter every hit BEFORE the per-account cap; F01: so do hidden groups.
             if (acc.searchIncludesType(XtreamAccount.TYPE_MOVIES)) when {
@@ -242,13 +293,19 @@ class XtreamSearchIndex @Inject constructor(
      */
     private suspend fun searchM3U(acc: XtreamAccount, q: String, overlay: OverlaySnapshot, channels: MutableList<Hit>, movies: MutableList<Hit>, series: MutableList<Hit>) {
         if (acc.searchIncludesType(XtreamAccount.TYPE_LIVE)) {
-            // F01: the DB narrows on the query's longest word; every word must then match (any order),
-            // ranked, without hidden channels or groups.
-            val probe = IptvChannelSearchPolicy.normalize(q).split(' ').maxByOrNull { it.length } ?: q
-            val rows = contentDb.searchChannels(acc.id, probe, maxOf(scanLimit(acc, XtreamAccount.TYPE_LIVE), IptvSourceCategoryPolicy.FILTERED_SCAN_LIMIT))
+            // F01: SQLite narrows on every normalized word and skips hidden groups before the scan cap;
+            // then Kotlin ranks the remaining rows without hidden channels.
+            val hidden = hiddenCategoryIds(acc, XtreamAccount.TYPE_LIVE, overlay.categories)
+            val tokens = IptvLiveSearchSourcePolicy.probeTokens(q)
+            val rows = contentDb.searchChannels(
+                acc.id,
+                tokens,
+                maxOf(scanLimit(acc, XtreamAccount.TYPE_LIVE), IptvSourceCategoryPolicy.FILTERED_SCAN_LIMIT),
+                hidden,
+            )
             val shown = IptvHiddenItemsPolicy.visibleHits(
                 IptvChannelSearchPolicy.search(rows, q) { it.name },
-                hiddenCategoryIds(acc, XtreamAccount.TYPE_LIVE, overlay.categories),
+                hidden,
                 overlay.channels,
                 categoryOf = { it.categoryId },
                 entityOf = { IptvIdentity.entityId(acc.id, it.name, it.tvgId) },
@@ -294,6 +351,8 @@ class XtreamSearchIndex @Inject constructor(
     }
 
     companion object {
+        /** Category names kept for hidden-group filtering: a few hundred short strings per playlist. */
+        private const val APPROX_CATEGORY_NAMES_BYTES = 64L * 1024
         private const val TAG = "XtreamSearchIndex"
         private const val PER_ACCOUNT = 60
         private const val DISPLAY = 60

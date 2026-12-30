@@ -2,7 +2,7 @@ package com.nuvio.tv.core.epg
 
 import com.nuvio.tv.core.diagnostics.LogRedaction
 import android.util.Log
-import com.nuvio.tv.core.iptv.IptvClientFactory
+import com.nuvio.tv.core.iptv.IptvStoredLineup
 import com.nuvio.tv.core.iptv.content.EpgProgramme
 import com.nuvio.tv.core.iptv.epg.XmltvParser
 import com.nuvio.tv.core.iptv.isXtream
@@ -45,7 +45,7 @@ class EpgMirrorRepository @Inject constructor(
     private val db: EpgMirrorDb,
     private val supabaseProvider: SyncBackendSupabaseProvider,
     private val accountStore: XtreamAccountStore,
-    private val clientFactory: IptvClientFactory,
+    private val storedLineup: IptvStoredLineup,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -70,6 +70,22 @@ class EpgMirrorRepository @Inject constructor(
             r.run()
         }, "epg-mirror-sync")
     }.asCoroutineDispatcher()
+
+    init {
+        // When a newly-added playlist finishes indexing/ingesting its live lineup on disk,
+        // automatically map it against the local EPG index without waiting for the 6h cooldown.
+        scope.launch {
+            com.nuvio.tv.core.iptv.IptvImportProgress.completed.collect { accountId ->
+                onPlaylistLineupReady(accountId)
+            }
+        }
+    }
+
+    internal suspend fun onPlaylistLineupReady(accountId: String) {
+        if (!db.meta(mappedGenKey(accountId)).isNullOrEmpty()) return
+        db.deleteMeta(attemptAtKey(accountId))
+        ensureFresh()
+    }
 
     // --- public queries ---------------------------------------------------------
 
@@ -183,7 +199,14 @@ class EpgMirrorRepository @Inject constructor(
             // the published source list is only written when the index is (re)built.
             if (fresh && !db.indexIsEmpty() && !db.sourcesAreEmpty()) {
                 // Whatever the stored index was built from is what any mapping must agree with.
-                mapAccountsIfNeeded(now, force = false, generation = db.meta(META_GENERATION).orEmpty())
+                val mappedAny = mapAccountsIfNeeded(now, force = false, generation = db.meta(META_GENERATION).orEmpty())
+                if (mappedAny) {
+                    val base = storageBase()
+                    val manifest = base?.let { fetchManifest(it) }
+                    if (manifest != null) {
+                        downloadProgrammeFeeds(manifest, now)
+                    }
+                }
                 return@withContext
             }
 
@@ -195,7 +218,10 @@ class EpgMirrorRepository @Inject constructor(
             ) {
                 // Mirror unchanged upstream — just stamp freshness and cover new accounts.
                 db.setMeta(META_SYNCED_AT, now.toString())
-                mapAccountsIfNeeded(now, force = false, generation = generation)
+                val mappedAny = mapAccountsIfNeeded(now, force = false, generation = generation)
+                if (mappedAny) {
+                    downloadProgrammeFeeds(manifest, now)
+                }
                 return@withContext
             }
 
@@ -216,55 +242,7 @@ class EpgMirrorRepository @Inject constructor(
             mapAccountsIfNeeded(now, force, generation)
 
             // Download programme feeds for the sources that cover the user's channels.
-            val mappedIds = db.mappedEpgIds()
-            if (mappedIds.isNotEmpty()) {
-                val bySlugCover = HashMap<String, Int>()
-                val idsBySlug = HashMap<String, MutableSet<String>>()
-                db.forEachIndexRow { r ->
-                    if (r.epgId in mappedIds) {
-                        idsBySlug.getOrPut(r.slug) { mutableSetOf() }.add(r.epgId)
-                    }
-                }
-                idsBySlug.forEach { (slug, ids) -> bySlugCover[slug] = ids.size }
-                val chosen = bySlugCover.entries
-                    .sortedByDescending { it.value }
-                    .filter { it.value >= MIN_SLUG_COVER }
-                    .take(MAX_FEEDS)
-                    .map { it.key }
-                if (chosen.isNotEmpty()) {
-                    val windowStart = now - WINDOW_BACK_MS
-                    val windowEnd = now + WINDOW_AHEAD_MS
-                    val covered = mutableSetOf<String>()
-                    val stored = db.replaceProgrammes { writer ->
-                        for (slug in chosen) {
-                            val want = idsBySlug[slug].orEmpty().minus(covered)
-                            if (want.isEmpty()) continue
-                            // Feeds download from their ORIGIN (GitHub CDN etc.) — the
-                            // backend publishes pointers only, no bytes transit Supabase.
-                            val feedUrl = manifest.urlFor(slug) ?: continue
-                            val seen = mutableSetOf<String>()
-                            streamFeed(feedUrl, want) { p ->
-                                if (p.endMs > windowStart && p.startMs < windowEnd) {
-                                    writer.add(p)
-                                    seen.add(p.channelId)
-                                }
-                            }
-                            covered += seen
-                        }
-                    }
-                    Log.i(TAG, "mirror sync: $stored programmes for ${covered.size} channels from $chosen")
-                    EpgTelemetry.ingestFinished(
-                        source = EpgTelemetry.Source.MIRROR,
-                        outcome = if (stored > 0) EpgTelemetry.Outcome.OK else EpgTelemetry.Outcome.EMPTY,
-                        programmes = stored,
-                        channels = mappedIds.size,
-                        channelsCovered = covered.size,
-                        durationMs = System.currentTimeMillis() - now,
-                    )
-                    // Tell any live screen its "no EPG" verdicts are stale now.
-                    _programmesCommitted.tryEmit(Unit)
-                }
-            }
+            downloadProgrammeFeeds(manifest, now)
 
             db.setMeta(META_GENERATION, generation)
             db.setMeta(META_SYNCED_AT, now.toString())
@@ -278,6 +256,56 @@ class EpgMirrorRepository @Inject constructor(
         } finally {
             syncMutex.unlock()
         }
+    }
+
+    private suspend fun downloadProgrammeFeeds(manifest: MirrorManifest, now: Long) {
+        val mappedIds = db.mappedEpgIds()
+        if (mappedIds.isEmpty()) return
+        val bySlugCover = HashMap<String, Int>()
+        val idsBySlug = HashMap<String, MutableSet<String>>()
+        db.forEachIndexRow { r ->
+            if (r.epgId in mappedIds) {
+                idsBySlug.getOrPut(r.slug) { mutableSetOf() }.add(r.epgId)
+            }
+        }
+        idsBySlug.forEach { (slug, ids) -> bySlugCover[slug] = ids.size }
+        val chosen = bySlugCover.entries
+            .sortedByDescending { it.value }
+            .filter { it.value >= MIN_SLUG_COVER }
+            .take(MAX_FEEDS)
+            .map { it.key }
+        if (chosen.isEmpty()) return
+        val windowStart = now - WINDOW_BACK_MS
+        val windowEnd = now + WINDOW_AHEAD_MS
+        val covered = mutableSetOf<String>()
+        val stored = db.replaceProgrammes { writer ->
+            for (slug in chosen) {
+                val want = idsBySlug[slug].orEmpty().minus(covered)
+                if (want.isEmpty()) continue
+                // Feeds download from their ORIGIN (GitHub CDN etc.) — the
+                // backend publishes pointers only, no bytes transit Supabase.
+                val feedUrl = manifest.urlFor(slug) ?: continue
+                val seen = mutableSetOf<String>()
+                streamFeed(feedUrl, want) { p ->
+                    if (p.endMs > windowStart && p.startMs < windowEnd) {
+                        writer.add(p)
+                        seen.add(p.channelId)
+                    }
+                }
+                covered += seen
+            }
+        }
+        Log.i(TAG, "mirror sync: $stored programmes for ${covered.size} channels from $chosen")
+        EpgTelemetry.ingestFinished(
+            source = EpgTelemetry.Source.MIRROR,
+            outcome = if (stored > 0) EpgTelemetry.Outcome.OK else EpgTelemetry.Outcome.EMPTY,
+            programmes = stored,
+            channels = mappedIds.size,
+            channelsCovered = covered.size,
+            durationMs = System.currentTimeMillis() - now,
+        )
+        // Tell any live screen its "no EPG" verdicts are stale now.
+        _programmesCommitted.tryEmit(Unit)
     }
 
     /** Meta keys for one account's mapping schedule (cleared by [purgeProvider]). */
@@ -295,9 +323,9 @@ class EpgMirrorRepository @Inject constructor(
      * "Mapped" is meta-stamped on a COMPLETED match run, even one with zero hits — keying it
      * on row presence made all-24/7 accounts re-run the episode on every surface visit.
      */
-    private suspend fun mapAccountsIfNeeded(nowMs: Long, force: Boolean, generation: String) {
+    private suspend fun mapAccountsIfNeeded(nowMs: Long, force: Boolean, generation: String): Boolean {
         val accounts = accountStore.accounts.first().filter { it.availableOnDevice }
-        if (accounts.isEmpty()) return
+        if (accounts.isEmpty()) return false
         var agedBudgetLeft = true
         val due = accounts.filter { acc ->
             val mappedGen = db.meta(mappedGenKey(acc.id)).orEmpty()
@@ -308,7 +336,7 @@ class EpgMirrorRepository @Inject constructor(
             }
             decision == EpgRemapPolicy.Decision.REMATCH
         }
-        if (due.isEmpty()) return
+        if (due.isEmpty()) return false
 
         val pairs = ArrayList<Pair<String, List<String>>>(64_000)
         var lastId = ""
@@ -322,34 +350,45 @@ class EpgMirrorRepository @Inject constructor(
             names.add(r.name)
         }
         if (lastId.isNotEmpty()) pairs.add(lastId to names)
-        if (pairs.isEmpty()) return
+        if (pairs.isEmpty()) return false
         val index = EpgChannelIndex.build(pairs)
 
+        var mappedAny = false
         for (acc in due) {
             val matchStartedMs = System.currentTimeMillis()
-            db.setMeta(attemptAtKey(acc.id), nowMs.toString())
-            val channels = runCatching { clientFactory.clientFor(acc).liveChannels(acc) }
-                .getOrNull()?.getOrNull()
-            // Failed or empty fetch: attempt stamped, mappedAt not — the cooldown owns the retry.
-            if (channels.isNullOrEmpty()) continue
-            val mappings = channels.mapNotNull { ch ->
-                index.match(ch.name, ch.epgChannelId)?.let { hit ->
-                    EpgMappingRow(ch.streamId, hit.epgId, hit.tier)
+            // The STORED lineup, streamed a row at a time (IptvStoredLineup): this used to fetch the whole lineup
+            // into RAM twice over (DTOs + channels; p90 ~57k rows) on a background run, next to the transient
+            // index above. Only the matched rows are kept.
+            val mappings = ArrayList<EpgMappingRow>()
+            var readFailed = false
+            val channelCount = runCatching {
+                storedLineup.forEach(acc) { sid, name, epgId ->
+                    index.match(name, epgId)?.let { hit -> mappings.add(EpgMappingRow(sid, hit.epgId, hit.tier)) }
                 }
-            }
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                readFailed = true
+            }.getOrNull()
+            // Lineup not indexed/ingested on disk yet (clean null, no error): do NOT stamp attemptAtKey so we
+            // never put a brand-new playlist into the 6h cooldown. It will map as soon as the lineup lands.
+            if (channelCount == null && !readFailed) continue
+            db.setMeta(attemptAtKey(acc.id), nowMs.toString())
+            if (channelCount == null || channelCount == 0) continue
             db.replaceMapping(acc.id, mappings)
             // Stamped even at zero hits: the run COMPLETED against this index.
             db.setMeta(mappedGenKey(acc.id), generation.ifEmpty { NO_GENERATION })
-            Log.i(TAG, "mapped ${mappings.size}/${channels.size} channels for ${acc.name}")
+            if (mappings.isNotEmpty()) mappedAny = true
+            Log.i(TAG, "mapped ${mappings.size}/$channelCount channels for ${acc.name}")
             // The match rate is what "my EPG stopped working" almost always turns out to be — it
             // collapses when a provider renumbers its catalog, and we have never been able to see
             // it. No account name or host here: counts only.
             EpgTelemetry.mappingFinished(
                 matched = mappings.size,
-                channels = channels.size,
+                channels = channelCount,
                 durationMs = System.currentTimeMillis() - matchStartedMs,
             )
         }
+        return mappedAny
     }
 
     // --- transport ------------------------------------------------------------------
