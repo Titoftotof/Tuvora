@@ -1759,6 +1759,7 @@ class StreamScreenViewModel @Inject constructor(
                 isTorrentStreamStarted = true
 
                 val client = okhttp3.OkHttpClient.Builder()
+                    .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
                     .dns(com.nuvio.tv.core.network.IPv4FirstDns())
                     .socketFactory(com.nuvio.tv.core.network.NoDelaySocketFactory)
                     .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)

@@ -35,7 +35,7 @@ private const val PAIRING_CODE_LENGTH = 6
 val PAIRING_CODE_REGEX = Regex("^[A-Z0-9]{6}$")
 
 /**
- * A random 6-char A-Z0-9 pairing code shown on the TV (and encoded into the QR's `?code=`).
+ * A random 6-char A-Z0-9 pairing code shown on the TV (and encoded into the QR's `#code=`).
  * Uses [SecureRandom] so codes aren't guessable/sequential.
  */
 fun generatePairingCode(random: SecureRandom = SecureRandom()): String =
@@ -62,14 +62,10 @@ fun sha256Hex(value: String): String =
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
-/**
- * Builds the `?code=CODE` pairing URL from the web-form base and a code, tolerating a base with or
- * without a trailing slash and with or without an existing query string.
- */
+/** Fragments stay on the phone and are never included in the static page request. */
 fun pairingWebUrl(baseUrl: String, code: String): String {
-    val trimmed = baseUrl.trim()
-    val separator = if (trimmed.contains('?')) "&" else "?"
-    return "$trimmed${separator}code=$code"
+    require(PAIRING_CODE_REGEX.matches(code))
+    return baseUrl.trim().substringBefore('#') + "#code=" + code
 }
 
 /**

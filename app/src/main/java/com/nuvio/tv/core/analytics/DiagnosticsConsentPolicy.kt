@@ -16,4 +16,4 @@ package com.nuvio.tv.core.analytics
  */
 fun resolveDiagnosticsEnabled(stored: Boolean?): Boolean = stored ?: DIAGNOSTICS_DEFAULT_ENABLED
 
-const val DIAGNOSTICS_DEFAULT_ENABLED = true
+const val DIAGNOSTICS_DEFAULT_ENABLED = false

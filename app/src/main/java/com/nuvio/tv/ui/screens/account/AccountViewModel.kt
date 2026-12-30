@@ -25,8 +25,6 @@ import com.nuvio.tv.data.repository.AddonRepositoryImpl
 import com.nuvio.tv.data.repository.LibraryRepositoryImpl
 import com.nuvio.tv.data.repository.WatchProgressRepositoryImpl
 import com.nuvio.tv.domain.model.AuthState
-import com.nuvio.tv.core.network.SYNC_BACKEND_NUVIO_ID
-import com.nuvio.tv.core.network.SyncBackendDefaults
 import com.nuvio.tv.domain.repository.SyncRepository
 import com.nuvio.tv.core.network.SyncBackendRepository
 import com.nuvio.tv.core.network.SyncBackendSwitchService
@@ -129,12 +127,11 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             syncBackendRepository.ensureLoaded()
             syncBackendRepository.state.collect { state ->
-                val selectableBackendCount = syncBackendRepository.debugSelectableBackends().size
                 _uiState.update {
                     it.copy(
                         syncBackendId = state.selectedBackend.id,
                         syncBackendName = state.selectedBackend.displayName,
-                        debugBackendSwitchEnabled = selectableBackendCount >= 2,
+                        debugBackendSwitchEnabled = false,
                     )
                 }
             }
@@ -142,54 +139,7 @@ class AccountViewModel @Inject constructor(
     }
 
     fun switchDebugBackend() {
-        if (_uiState.value.isDebugBackendSwitching) return
-        viewModelScope.launch {
-            val currentBackendId = _uiState.value.syncBackendId
-            val targetBackend = if (currentBackendId == SYNC_BACKEND_NUVIO_ID) {
-                SyncBackendDefaults.hosted()
-            } else {
-                SyncBackendDefaults.nuvio()
-            }
-
-            cancelQrLoginPolling()
-            _uiState.update {
-                it.copy(
-                    isLoading = true,
-                    isDebugBackendSwitching = true,
-                    debugBackendSwitchError = null,
-                    error = null,
-                    qrLoginCode = null,
-                    qrLoginUrl = null,
-                    qrLoginNonce = null,
-                    qrLoginBitmap = null,
-                    qrLoginStatus = null,
-                    qrLoginExpiresAtMillis = null,
-                )
-            }
-
-            syncBackendSwitchService.switchDebugBackend(targetBackend).fold(
-                onSuccess = {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = true,
-                            isDebugBackendSwitching = true,
-                            debugBackendSwitchError = null,
-                            connectedStats = null,
-                            isStatsLoading = false,
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isDebugBackendSwitching = false,
-                            debugBackendSwitchError = userFriendlyError(error),
-                        )
-                    }
-                },
-            )
-        }
+        // Switching to the official server is permanently disabled in this fork.
     }
 
     fun signUp(email: String, password: String) {
@@ -361,17 +311,20 @@ class AccountViewModel @Inject constructor(
                 redirectBaseUrl = syncBackendRepository.selectedBackend.tvLoginWebBaseUrl
             ).fold(
                 onSuccess = { result ->
-                    if (!syncBackendRepository.selectedBackend.acceptsQrUrl(result.webUrl)) {
+                    val backend = syncBackendRepository.selectedBackend
+                    if (!backend.acceptsQrUrl(result.webUrl) || !result.code.matches(Regex("[a-f0-9]{48}"))) {
                         _uiState.update { it.copy(isLoading = false, error = context.getString(R.string.account_error_qr_login_misconfigured)) }
                         return@fold
                     }
                     val expiresAtMillis = runCatching { Instant.parse(result.expiresAt).toEpochMilli() }.getOrNull()
-                    val qrBitmap = runCatching { QrCodeGenerator.generate(result.webUrl, 420, margin = 1) }.getOrNull()
+                    // The static page host must not receive the login code in its HTTP logs.
+                    val loginUrl = backend.tvLoginWebBaseUrl + "#code=" + result.code
+                    val qrBitmap = runCatching { QrCodeGenerator.generate(loginUrl, 420, margin = 1) }.getOrNull()
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             qrLoginCode = result.code,
-                            qrLoginUrl = result.webUrl,
+                            qrLoginUrl = loginUrl,
                             qrLoginBitmap = qrBitmap,
                             qrLoginStatus = context.getString(R.string.qr_login_scan_prompt),
                             qrLoginExpiresAtMillis = expiresAtMillis,

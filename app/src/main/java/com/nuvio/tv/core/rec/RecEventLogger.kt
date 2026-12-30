@@ -87,6 +87,7 @@ class RecEventLogger @Inject constructor(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val http = OkHttpClient.Builder()
+        .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

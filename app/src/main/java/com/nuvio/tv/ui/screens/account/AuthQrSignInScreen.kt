@@ -332,7 +332,6 @@ private fun AuthQrLoginPane(
     onNavigateToEmailSignIn: (() -> Unit)?,
     onSwitchBackend: () -> Unit
 ) {
-    var showServerPicker by remember { mutableStateOf(false) }
     // Default focus to "Continue without account" during onboarding so it's reachable
     // immediately (otherwise focus lands on the inline "Terms" link and is awkward to escape).
     val continueFocus = remember { FocusRequester() }
@@ -481,28 +480,6 @@ private fun AuthQrLoginPane(
                 Text(stringResource(R.string.auth_qr_email_sign_in))
             }
         }
-        Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
-        if (uiState.debugBackendSwitchEnabled) {
-            Button(
-                onClick = { showServerPicker = true },
-                colors = ButtonDefaults.colors(
-                    containerColor = AuthSecondaryButtonBackground,
-                    contentColor = AuthTextPrimary,
-                    focusedContainerColor = Color.White,
-                    focusedContentColor = Color.Black,
-                ),
-            ) {
-                Text(stringResource(if (uiState.syncBackendId == "nuvio") R.string.workspace_official else R.string.workspace_personal))
-            }
-        }
-        }
-    }
-    if (showServerPicker) {
-        NuvioDialog(
-            onDismiss = { showServerPicker = false },
-            title = stringResource(R.string.workspace_title),
-        ) {
-            DebugSyncBackendSwitchCard(uiState, requireConfirmation = true, onSwitchBackend = onSwitchBackend)
         }
     }
 }

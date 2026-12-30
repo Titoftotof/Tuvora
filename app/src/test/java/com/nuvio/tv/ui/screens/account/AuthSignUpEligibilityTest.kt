@@ -35,12 +35,12 @@ class AuthSignUpEligibilityTest {
 
     @Test
     fun termsUrlUsesCurrentTuvoraDomain() {
-        assertEquals("https://tuvora.co/terms", TUVORA_TERMS_URL)
+        assertEquals("https://titoftotof.github.io/Tuvora/", TUVORA_TERMS_URL)
     }
 
     @Test
     fun privacyUrlUsesCurrentTuvoraDomain() {
-        assertEquals("https://tuvora.co/privacy", TUVORA_PRIVACY_URL)
+        assertEquals("https://titoftotof.github.io/Tuvora/", TUVORA_PRIVACY_URL)
     }
 
     @Test

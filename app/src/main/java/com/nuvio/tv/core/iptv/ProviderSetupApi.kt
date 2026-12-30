@@ -138,6 +138,7 @@ class SupabaseProviderSetupApi @Inject constructor(
     /** No cache, no interceptors, 15 s end to end (contract section 2). */
     private val previewClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
@@ -151,8 +152,10 @@ class SupabaseProviderSetupApi @Inject constructor(
     }
 
     override suspend fun preview(code: String, accessToken: String?): SetupCodeOutcome = withContext(Dispatchers.IO) {
+        val base = ProviderSetupConfig.BASE_URL
+        if (base.isBlank()) return@withContext SetupCodeOutcome.Unusable
         try {
-            val url = ProviderSetupConfig.previewUrl(code)
+            val url = ProviderSetupConfig.previewUrl(code, base)
             val request = Request.Builder().url(url).get()
                 .apply { accessToken?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") } }
                 .build()
@@ -213,29 +216,38 @@ class SupabaseProviderSetupApi @Inject constructor(
     }
 }
 
-/** The web hosts in ONE place (contract section 2: "make the base URL a single constant"). */
+/** The web hosts in ONE place (fork: disabled by default — never contacts official tuvora.co). */
 object ProviderSetupConfig {
-    const val PRODUCTION_BASE = "https://tuvora.co"
+    const val PRODUCTION_BASE = ""
 
     /**
-     * The override (`PROVIDER_SETUP_BASE_URL`, a local-testing aid) is honoured ONLY in a debug build
-     * (`IS_DEBUG_BUILD`: TV debug has `BuildConfig.DEBUG == false`). A release build always uses [PRODUCTION_BASE]
-     * (https), so a stray `local.properties` value can never redirect the code or the token.
+     * Returns an explicit self-hosted override when configured (never falls back to official tuvora.co).
      */
     fun resolveBase(override: String, isDebug: Boolean): String {
         val o = override.trim().trimEnd('/')
-        return if (isDebug && o.isNotEmpty()) o else PRODUCTION_BASE
+        if (o.isEmpty()) return PRODUCTION_BASE
+        val isHttps = o.startsWith("https://")
+        val isDebugHttp = isDebug && o.startsWith("http://")
+        if (!isHttps && !isDebugHttp) return PRODUCTION_BASE
+        val host = runCatching { java.net.URI(o).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host == "tuvora.co" || host.endsWith(".tuvora.co")) return PRODUCTION_BASE
+        return o
     }
 
-    /** The apex that serves the claim page and the preview route. */
+    /** The self-hosted apex that serves the claim page and the preview route, or blank when disabled. */
     val BASE_URL: String get() = resolveBase(BuildConfig.PROVIDER_SETUP_BASE_URL, BuildConfig.IS_DEBUG_BUILD)
 
     /** Where the code screen's QR points: the claim page's entry. */
-    val CLAIM_ENTRY_URL: String get() = "$BASE_URL/s"
+    val CLAIM_ENTRY_URL: String get() = if (BASE_URL.isBlank()) "" else "$BASE_URL/s"
 
-    /** The access token goes only to the hosted backend's own web (https; plain http only in a debug build). */
-    fun sendsToken(backendIsHosted: Boolean, baseUrl: String, isDebug: Boolean): Boolean =
-        backendIsHosted && (baseUrl.startsWith("https://") || (isDebug && baseUrl.startsWith("http://")))
+    /** The access token is never sent to blank or official hosts; only to an explicit self-hosted base. */
+    fun sendsToken(backendIsHosted: Boolean, baseUrl: String, isDebug: Boolean): Boolean {
+        val trimmed = baseUrl.trim()
+        if (!backendIsHosted || trimmed.isEmpty()) return false
+        val host = runCatching { java.net.URI(trimmed).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host.isEmpty() || host == "tuvora.co" || host.endsWith(".tuvora.co")) return false
+        return trimmed.startsWith("https://") || (isDebug && trimmed.startsWith("http://"))
+    }
 
     fun previewUrl(code: String, base: String = BASE_URL) = base.trimEnd('/').toHttpUrl().newBuilder()
         .addPathSegments("api/s/preview")

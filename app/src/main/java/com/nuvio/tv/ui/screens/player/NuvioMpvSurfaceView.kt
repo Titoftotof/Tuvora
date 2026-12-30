@@ -237,7 +237,14 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         post { visibility = View.VISIBLE }
     }
 
+    private fun rejectBlockedMedia(url: String): Boolean {
+        if (com.nuvio.tv.core.network.OfficialHostGuard.permitsMedia(url)) return false
+        onPlaybackEnded?.invoke(MpvEndFileEvent(MpvEndFileReason.ERROR, "Blocked media destination"))
+        return true
+    }
+
     override fun setMedia(url: String, headers: Map<String, String>, startPositionMs: Long) {
+        if (rejectBlockedMedia(url)) return
         ensureInitialized()
         val requestKey = buildMediaRequestKey(url = url, headers = headers) +
             "#start=${startPositionMs.coerceAtLeast(0L)}"
@@ -384,6 +391,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     override fun setMediaUsingLoadfile(url: String, headers: Map<String, String>) {
+        if (rejectBlockedMedia(url)) return
         ensureInitialized()
         val requestKey = buildMediaRequestKey(url = url, headers = headers)
         applyHeaders(headers)

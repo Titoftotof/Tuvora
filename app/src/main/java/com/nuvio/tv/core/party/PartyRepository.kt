@@ -767,10 +767,11 @@ class PartyRepository @Inject constructor(
     }
 }
 
-/** The link encoded in the invite QR and shared with friends. */
+/** The link encoded in the invite QR and shared with friends (app deep-link only, no official web host). */
+@Suppress("UNUSED_PARAMETER")
 fun partyInviteLink(code: String, isCustomServer: Boolean): String {
     val normalized = normalizePartyCode(code)
-    return if (isCustomServer) "tuvora://party/$normalized" else "https://$PARTY_INVITE_HOST/party/$normalized"
+    return "tuvora://party/$normalized"
 }
 
 /** The name other members see: the active profile's, else the app's. */
@@ -780,8 +781,8 @@ fun partyDisplayName(profileName: String?): String =
 private const val PARTY_NAME_LIMIT = 40
 private const val PARTY_DEFAULT_NAME = "Tuvora"
 
-/** The web host of Tuvora invite links (also the App Link host in the manifest). */
-const val PARTY_INVITE_HOST = "tuvora.co"
+/** Retained for deep-link parser compatibility; never used for outgoing links. */
+const val PARTY_INVITE_HOST = "titoftotof.github.io"
 
 fun normalizePartyCode(input: String): String =
     input.uppercase().filter { it in PARTY_CODE_ALPHABET }

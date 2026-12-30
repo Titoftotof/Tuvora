@@ -74,7 +74,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import com.nuvio.tv.core.network.openGuardedConnection
 import java.net.URL
 
 @dagger.hilt.EntryPoint
@@ -136,7 +136,7 @@ private fun ConnectionStatusBadge(type: ConnectionType) {
 
 private suspend fun fetchFastComUrls(context: android.content.Context): List<String> = withContext(Dispatchers.IO) {
     // 1. Load fast.com page to find the app JS bundle URL
-    val html = (URL("https://fast.com").openConnection() as HttpURLConnection).run {
+    val html = (URL("https://fast.com").openGuardedConnection()).run {
         connectTimeout = 10_000
         readTimeout = 15_000
         setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -146,7 +146,7 @@ private suspend fun fetchFastComUrls(context: android.content.Context): List<Str
         ?: throw Exception(context.getString(com.nuvio.tv.R.string.network_fast_error_script_path_missing))
 
     // 2. Extract the API token from the JS bundle
-    val js = (URL("https://fast.com$scriptPath").openConnection() as HttpURLConnection).run {
+    val js = (URL("https://fast.com$scriptPath").openGuardedConnection()).run {
         connectTimeout = 10_000
         readTimeout = 30_000
         setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -157,7 +157,7 @@ private suspend fun fetchFastComUrls(context: android.content.Context): List<Str
 
     // 3. Fetch CDN URLs from the speed-test API
     val apiJson = (URL("https://api.fast.com/netflix/speedtest/v2?https=true&token=$token&urlCount=15")
-        .openConnection() as HttpURLConnection).run {
+        .openGuardedConnection()).run {
         connectTimeout = 5_000
         readTimeout = 10_000
         setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -318,7 +318,7 @@ fun AdvancedSettingsContent(
                 withContext(Dispatchers.IO) {
                     repeat(3) {
                         val conn = URL("https://cloudflare.com/cdn-cgi/trace")
-                            .openConnection() as HttpURLConnection
+                            .openGuardedConnection()
                         conn.requestMethod = "GET"
                         conn.connectTimeout = 5_000
                         conn.readTimeout = 5_000
@@ -346,7 +346,7 @@ fun AdvancedSettingsContent(
                                 var bytes = 0L
                                 val buf = ByteArray(65536)
                                 try {
-                                    val conn = URL(url).openConnection() as HttpURLConnection
+                                    val conn = URL(url).openGuardedConnection()
                                     conn.connectTimeout = 5_000
                                     conn.readTimeout = 15_000
                                     conn.connect()

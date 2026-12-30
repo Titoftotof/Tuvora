@@ -10,8 +10,10 @@ import com.nuvio.tv.core.streams.StreamBadgeRulesParser
 import com.nuvio.tv.core.streams.StreamBadgeSettings
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import com.nuvio.tv.core.network.withOfficialHostGuard
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import java.nio.charset.StandardCharsets
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
@@ -185,19 +187,17 @@ class StreamBadgeConfigServer(
             placement.name.equals(this, ignoreCase = true)
         }
 
+    private val badgeClient by lazy {
+        OkHttpClient.Builder().withOfficialHostGuard()
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun fetchText(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 15_000
-        connection.requestMethod = "GET"
-        return try {
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IllegalArgumentException(badgeImportFailedMessage())
-            }
-            connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-        } finally {
-            connection.disconnect()
+        val request = Request.Builder().url(url).build()
+        return badgeClient.newCall(request).execute().use { response ->
+            require(response.isSuccessful) { badgeImportFailedMessage() }
+            response.body.string()
         }
     }
 

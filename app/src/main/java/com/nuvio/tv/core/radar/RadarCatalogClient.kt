@@ -28,6 +28,7 @@ class RadarCatalogClient @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
+        .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

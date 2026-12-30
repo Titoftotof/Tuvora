@@ -86,8 +86,7 @@ import java.util.Locale
 
 private val SUPPORT_URL: String
     get() = BuildConfig.SUPPORT_URL
-        .takeIf { it.isNotBlank() }
-        ?: error("SUPPORT_URL is missing. Set it in local.properties or local.dev.properties.")
+        .trim()
         .removeSuffix("/")
 
 @Composable

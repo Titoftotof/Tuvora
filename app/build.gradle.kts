@@ -122,24 +122,7 @@ val doviStaticLibPath = resolveProperty(devProperties, localProperties, "DOVI_LI
 val doviIncludeDirPath = resolveProperty(devProperties, localProperties, "DOVI_LIBDOVI_INCLUDE_DIR")
 val doviPrebuiltRootPath = resolveProperty(devProperties, localProperties, "DOVI_LIBDOVI_PREBUILT_ROOT")
 val sponsorNames = resolveProperty(devProperties, localProperties, "SPONSOR_NAMES", "ragmehos.")
-val sentryDsn = providers.environmentVariable("SENTRY_DSN").orNull?.trim()?.takeIf { it.isNotBlank() }
-    ?: resolveProperty(devProperties, localProperties, "SENTRY_DSN")
-val sentryAuthToken = providers.environmentVariable("SENTRY_AUTH_TOKEN").orNull?.trim()?.takeIf { it.isNotBlank() }
-    ?: resolveProperty(devProperties, localProperties, "SENTRY_AUTH_TOKEN").takeIf { it.isNotBlank() }
-val sentryOrg = providers.environmentVariable("SENTRY_ORG").orNull?.trim()?.takeIf { it.isNotBlank() }
-    ?: resolveProperty(devProperties, localProperties, "SENTRY_ORG").takeIf { it.isNotBlank() }
-val sentryProject = providers.environmentVariable("SENTRY_PROJECT").orNull?.trim()?.takeIf { it.isNotBlank() }
-    ?: resolveProperty(devProperties, localProperties, "SENTRY_PROJECT").takeIf { it.isNotBlank() }
-val sentryMappingUploadEnabled = sentryAuthToken != null && sentryOrg != null && sentryProject != null
-// PostHog's Gradle plugin unconditionally registers uploadPostHogProguardMappings<Variant> and hooks it
-// onto assemble/install/bundle. That task shells out to `posthog-cli`, so a local release build without
-// the CLI installed dies at the very end ("A problem occurred starting process 'command 'posthog-cli''")
-// after ~20 minutes of R8. Gate it exactly like Sentry: only upload when the CLI credentials are present.
-// release.yml installs @posthog/cli and exports these, so CI keeps uploading mappings.
-// The CLI inherits process environment, not local.properties. Use the same source for
-// deciding to upload as for authenticating the child process.
-val postHogUploadEnabled = providers.environmentVariable("POSTHOG_CLI_API_KEY").orNull
-    ?.trim()?.takeIf { it.isNotBlank() } != null
+// No remote crash reporting or mapping uploads in this build.
 
 fun env(name: String): String? = providers.environmentVariable(name).orNull
 
@@ -209,17 +192,21 @@ android {
         // Explicit debug-only hardware experiment; normal and release builds stay off.
         buildConfigField("boolean", "LIVE_PLAYER_VIEW_PROTOTYPE",
             (providers.gradleProperty("livePlayerViewPrototype").orNull == "true").toString())
-        buildConfigField("String", "SUPPORTERS_API_BASE_URL", buildConfigString(localProperties.getProperty("SUPPORTERS_API_BASE_URL", "https://tuvora.co/")))
-        buildConfigField("String", "SUPPORT_URL", buildConfigString(localProperties.getProperty("SUPPORT_URL", "https://tuvora.co/")))
-        // Fork keeps its own TV-login approver + IPTV pairing page (upstream's nuvio.tv host
-        // serves THEIR backend).
-        buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${resolveLocalProperty(localProperties, "TV_LOGIN_WEB_BASE_URL", "https://titoftotof.github.io/Tuvora/tv-login/")}\"")
-        buildConfigField("String", "IPTV_PAIRING_WEB_BASE_URL", "\"${localProperties.getProperty("IPTV_PAIRING_WEB_BASE_URL", "https://tuvora.co/iptv-pairing/")}\"")
-        buildConfigField("String", "PROVIDER_SETUP_BASE_URL", "\"${localProperties.getProperty("PROVIDER_SETUP_BASE_URL", "https://tuvora.co")}\"")
+        // Shared by all variants. Old local/CI overrides must never reroute private data.
+        buildConfigField("String", "SUPABASE_URL", buildConfigString("https://athgklmjipltuskdfvov.supabase.co"))
+        buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", buildConfigString("https://athgklmjipltuskdfvov.supabase.co/storage/v1/object/public/avatars"))
+        buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", buildConfigString("https://titoftotof.github.io/Tuvora/tv-login/"))
+        buildConfigField("String", "IPTV_PAIRING_WEB_BASE_URL", buildConfigString("https://titoftotof.github.io/Tuvora/iptv-pairing/"))
+        buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(""))
+        buildConfigField("String", "SYNC_BACKEND_MANIFEST_URL", buildConfigString(""))
+        buildConfigField("String", "PROVIDER_SETUP_BASE_URL", buildConfigString(""))
+        buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", buildConfigString(""))
+        buildConfigField("String", "SUPPORTERS_API_BASE_URL", buildConfigString(""))
+        buildConfigField("String", "SUPPORT_URL", buildConfigString("https://github.com/Titoftotof/Tuvora"))
+        buildConfigField("String", "UNIQUE_CONTRIBUTIONS_BASE_URL", buildConfigString(""))
+        buildConfigField("String", "PLAYBACK_REPORTS_BASE_URL", buildConfigString(""))
+        buildConfigField("String", "SENTRY_DSN", buildConfigString(""))
         buildConfigField("String", "MDBLIST_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID")))
-        // Upstream custom-server device-link page (nuvio.tv). The fork keeps custom-server
-        // connections off, so this stays empty unless explicitly configured.
-        buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "")}\"")
         buildConfigField("boolean", "DOVI_NATIVE_ENABLED", enableDoviNative.toString())
         buildConfigField("boolean", "DOVI_EXTRACTOR_HOOK_READY", doviExtractorHookReady.toString())
         buildConfigField("boolean", "REALTIME_SYNC_ENABLED", realtimeSyncEnabled.toString())
@@ -238,16 +225,12 @@ android {
         }
         buildConfigField("String", "DONATIONS_BASE_URL", "\"${localProperties.getProperty("DONATIONS_BASE_URL", "")}\"")
         buildConfigField("String", "DONATIONS_DONATE_URL", "\"${localProperties.getProperty("DONATIONS_DONATE_URL", "")}\"")
-        buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", "\"${localProperties.getProperty("AVATAR_PUBLIC_BASE_URL", "")}\"")
-        buildConfigField("String", "UNIQUE_CONTRIBUTIONS_BASE_URL", "\"${localProperties.getProperty("UNIQUE_CONTRIBUTIONS_BASE_URL", "")}\"")
-        buildConfigField("String", "PLAYBACK_REPORTS_BASE_URL", buildConfigString(localProperties.getProperty("PLAYBACK_REPORTS_BASE_URL", "")))
         buildConfigField("String", "PREMIUMIZE_CLIENT_ID", "\"${localProperties.getProperty("PREMIUMIZE_CLIENT_ID", "")}\"")
         buildConfigField("String", "SPONSOR_NAMES", buildConfigString(sponsorNames))
-        buildConfigField("String", "SENTRY_DSN", buildConfigString(sentryDsn))
 
         // In-app updater (GitHub Releases)
-        buildConfigField("String", "GITHUB_OWNER", "\"paradox-kush\"")
-        buildConfigField("String", "GITHUB_REPO", "\"NuvioTV\"")
+        buildConfigField("String", "GITHUB_OWNER", "\"Titoftotof\"")
+        buildConfigField("String", "GITHUB_REPO", "\"Tuvora\"")
     }
 
     flavorDimensions += "distribution"
@@ -298,20 +281,7 @@ android {
             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("debug"))
 
             // Dev environment (from local.dev.properties)
-            // Fork: SUPABASE_URL/ANON_KEY = the self-hosted sync backend, NUVIO_* = upstream's
-            // cloud (kept for their features). Upstream's new SUPABASE_FALLBACK_URL is kept for
-            // SyncBackendConfig compatibility; empty unless configured.
-            buildConfigField("String", "SUPABASE_URL", "\"${resolveProperty(devProperties, localProperties, "SUPABASE_URL")}\"")
             buildConfigField("String", "SUPABASE_ANON_KEY", "\"${resolveProperty(devProperties, localProperties, "SUPABASE_ANON_KEY")}\"")
-            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(resolveProperty(devProperties, localProperties, "SUPABASE_FALLBACK_URL")))
-            buildConfigField("String", "SYNC_BACKEND_MANIFEST_URL", "\"${resolveProperty(devProperties, localProperties, "SYNC_BACKEND_MANIFEST_URL")}\"")
-            buildConfigField("String", "NUVIO_SUPABASE_URL", "\"${resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_URL")}\"")
-            buildConfigField("String", "NUVIO_SUPABASE_ANON_KEY", "\"${resolveProperty(devProperties, localProperties, "NUVIO_SUPABASE_ANON_KEY")}\"")
-            buildConfigField("String", "NUVIO_AVATAR_PUBLIC_BASE_URL", "\"${resolveProperty(devProperties, localProperties, "NUVIO_AVATAR_PUBLIC_BASE_URL")}\"")
-            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${resolveProperty(devProperties, localProperties, "TV_LOGIN_WEB_BASE_URL", "https://titoftotof.github.io/Tuvora/tv-login/")}\"")
-            buildConfigField("String", "IPTV_PAIRING_WEB_BASE_URL", "\"${devProperties.getProperty("IPTV_PAIRING_WEB_BASE_URL", "https://tuvora.co/iptv-pairing/")}\"")
-            buildConfigField("String", "PROVIDER_SETUP_BASE_URL", "\"${devProperties.getProperty("PROVIDER_SETUP_BASE_URL", "https://tuvora.co")}\"")
-            buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "")}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${devProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
             buildConfigField("String", "INTRODB_API_URL", "\"${devProperties.getProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "TRAILER_API_URL", "\"${devProperties.getProperty("TRAILER_API_URL", "")}\"")
@@ -319,9 +289,6 @@ android {
             buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${devProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
             buildConfigField("String", "DONATIONS_BASE_URL", "\"${devProperties.getProperty("DONATIONS_BASE_URL", localProperties.getProperty("DONATIONS_BASE_URL", ""))}\"")
             buildConfigField("String", "DONATIONS_DONATE_URL", "\"${devProperties.getProperty("DONATIONS_DONATE_URL", localProperties.getProperty("DONATIONS_DONATE_URL", ""))}\"")
-            buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", "\"${devProperties.getProperty("AVATAR_PUBLIC_BASE_URL", localProperties.getProperty("AVATAR_PUBLIC_BASE_URL", ""))}\"")
-            buildConfigField("String", "UNIQUE_CONTRIBUTIONS_BASE_URL", "\"${devProperties.getProperty("UNIQUE_CONTRIBUTIONS_BASE_URL", localProperties.getProperty("UNIQUE_CONTRIBUTIONS_BASE_URL", ""))}\"")
-            buildConfigField("String", "PLAYBACK_REPORTS_BASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "PLAYBACK_REPORTS_BASE_URL")))
             buildConfigField("String", "PREMIUMIZE_CLIENT_ID", "\"${devProperties.getProperty("PREMIUMIZE_CLIENT_ID", localProperties.getProperty("PREMIUMIZE_CLIENT_ID", ""))}\"")
             buildConfigField("String", "SPONSOR_NAMES", buildConfigString(sponsorNames))
         }
@@ -344,18 +311,7 @@ android {
             buildConfigField("String", "SENTRY_ENVIRONMENT", buildConfigString("production"))
 
             // Production environment (from local.properties)
-            // Fork: same split as debug — self-hosted backend first, upstream cloud as NUVIO_*.
-            buildConfigField("String", "SUPABASE_URL", "\"${resolveLocalProperty(localProperties, "SUPABASE_URL")}\"")
             buildConfigField("String", "SUPABASE_ANON_KEY", "\"${resolveLocalProperty(localProperties, "SUPABASE_ANON_KEY")}\"")
-            buildConfigField("String", "SUPABASE_FALLBACK_URL", buildConfigString(localProperties.getProperty("SUPABASE_FALLBACK_URL", "")))
-            buildConfigField("String", "SYNC_BACKEND_MANIFEST_URL", "\"${localProperties.getProperty("SYNC_BACKEND_MANIFEST_URL", "")}\"")
-            buildConfigField("String", "NUVIO_SUPABASE_URL", "\"${resolveLocalProperty(localProperties, "NUVIO_SUPABASE_URL")}\"")
-            buildConfigField("String", "NUVIO_SUPABASE_ANON_KEY", "\"${resolveLocalProperty(localProperties, "NUVIO_SUPABASE_ANON_KEY")}\"")
-            buildConfigField("String", "NUVIO_AVATAR_PUBLIC_BASE_URL", "\"${resolveLocalProperty(localProperties, "NUVIO_AVATAR_PUBLIC_BASE_URL")}\"")
-            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${resolveLocalProperty(localProperties, "TV_LOGIN_WEB_BASE_URL", "https://titoftotof.github.io/Tuvora/tv-login/")}\"")
-            buildConfigField("String", "IPTV_PAIRING_WEB_BASE_URL", "\"${localProperties.getProperty("IPTV_PAIRING_WEB_BASE_URL", "https://tuvora.co/iptv-pairing/")}\"")
-            buildConfigField("String", "PROVIDER_SETUP_BASE_URL", "\"${localProperties.getProperty("PROVIDER_SETUP_BASE_URL", "https://tuvora.co")}\"")
-            buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "")}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
             buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "TRAILER_API_URL", "\"${localProperties.getProperty("TRAILER_API_URL", "")}\"")
@@ -363,9 +319,6 @@ android {
             buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${localProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
             buildConfigField("String", "DONATIONS_BASE_URL", "\"${localProperties.getProperty("DONATIONS_BASE_URL", "")}\"")
             buildConfigField("String", "DONATIONS_DONATE_URL", "\"${localProperties.getProperty("DONATIONS_DONATE_URL", "")}\"")
-            buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", "\"${localProperties.getProperty("AVATAR_PUBLIC_BASE_URL", "")}\"")
-            buildConfigField("String", "UNIQUE_CONTRIBUTIONS_BASE_URL", "\"${localProperties.getProperty("UNIQUE_CONTRIBUTIONS_BASE_URL", "")}\"")
-            buildConfigField("String", "PLAYBACK_REPORTS_BASE_URL", buildConfigString(localProperties.getProperty("PLAYBACK_REPORTS_BASE_URL", "")))
             buildConfigField("String", "PREMIUMIZE_CLIENT_ID", "\"${localProperties.getProperty("PREMIUMIZE_CLIENT_ID", "")}\"")
             buildConfigField("String", "SPONSOR_NAMES", buildConfigString(sponsorNames))
         }
@@ -622,17 +575,7 @@ tasks.configureEach {
     }
 }
 
-// Skip only the CLI upload; postHogGenerateMapIdTask/injectPostHogMetaPropertiesIntoAssets still run so
-// the map id baked into the APK stays correct for builds whose mappings we never upload.
-tasks.withType<PostHogUploadProguardMappingsTask>().configureEach {
-    onlyIf {
-        val enabled = postHogUploadEnabled
-        if (!enabled) logger.lifecycle(
-            "[PostHog] Skipping ${name}: POSTHOG_CLI_API_KEY is not set (no proguard mapping upload)."
-        )
-        enabled
-    }
-}
+tasks.withType<PostHogUploadProguardMappingsTask>().configureEach { enabled = false }
 
 baselineProfile {
     automaticGenerationDuringBuild = false
@@ -646,7 +589,7 @@ baselineProfile {
 
 sentry {
     includeProguardMapping.set(true)
-    autoUploadProguardMapping.set(sentryMappingUploadEnabled)
+    autoUploadProguardMapping.set(false)
     uploadNativeSymbols.set(false)
     autoUploadNativeSymbols.set(false)
     includeNativeSources.set(false)
@@ -654,9 +597,6 @@ sentry {
     autoUploadSourceContext.set(false)
     includeDependenciesReport.set(false)
     telemetry.set(false)
-    sentryAuthToken?.let(authToken::set)
-    sentryOrg?.let(org::set)
-    sentryProject?.let(projectName::set)
     ignoredBuildTypes.set(setOf("debug"))
     autoInstallation {
         enabled.set(false)

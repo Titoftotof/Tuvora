@@ -8,7 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import com.nuvio.tv.core.network.openGuardedConnection
 import java.net.URL
 
 /**
@@ -175,7 +175,7 @@ object ZidooPlayerMonitor {
     private suspend fun fetchPlayStatus(): JSONObject? = withContext(Dispatchers.IO) {
         try {
             val url = URL("$BASE_URL$PLAY_STATUS_PATH")
-            val connection = url.openConnection() as HttpURLConnection
+            val connection = url.openGuardedConnection()
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS
             connection.requestMethod = "GET"
@@ -208,7 +208,7 @@ object ZidooPlayerMonitor {
         try {
             // Known Zidoo API typo: "positon" instead of "position"
             val url = URL("$BASE_URL/ZidooVideoPlay/seekTo?positon=$positionMs")
-            val connection = url.openConnection() as HttpURLConnection
+            val connection = url.openGuardedConnection()
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS
             connection.requestMethod = "GET"

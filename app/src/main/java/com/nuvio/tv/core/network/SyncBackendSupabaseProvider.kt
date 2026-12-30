@@ -55,6 +55,8 @@ class SyncBackendSupabaseProvider @Inject constructor(
     @Synchronized
     @OptIn(SupabaseInternal::class)
     private fun clientFor(backend: SyncBackendConfig): SupabaseClient {
+        check(backend.id == SYNC_BACKEND_HOSTED_ID) { "Only the personal self-hosted backend is permitted" }
+        OfficialHostGuard.requirePersonalSupabaseUrl(backend.normalizedSupabaseUrl)
         clientHolder
             ?.takeIf { holder -> holder.backend.hasSameConnectionIdentity(backend) }
             ?.let { return it.client }
@@ -66,6 +68,11 @@ class SyncBackendSupabaseProvider @Inject constructor(
             supabaseUrl = backend.normalizedSupabaseUrl,
             supabaseKey = backend.anonKey,
         ) {
+            httpEngine = io.ktor.client.engine.okhttp.OkHttp.create {
+                config {
+                    withOfficialHostGuard(personalOnly = true)
+                }
+            }
             httpConfig {
                 install(WebSockets) { contentConverter = KotlinxWebsocketSerializationConverter(supabaseJson) }
                 install(BackendRateLimitPlugin) { coordinator = rateLimitCoordinator }

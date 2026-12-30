@@ -34,6 +34,7 @@ class PlaylistDns @Inject constructor() {
     /** One shared bootstrap client for all DoH POSTs (single connection pool, small in-mem cache). */
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
             .dns(IPv4FirstDns())
             .build()
     }

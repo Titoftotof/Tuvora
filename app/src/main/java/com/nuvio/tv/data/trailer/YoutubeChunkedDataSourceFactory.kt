@@ -6,11 +6,14 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.nuvio.tv.core.network.withOfficialHostGuard
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import androidx.media3.datasource.TransferListener
 
 /**
- * A DataSource.Factory that wraps DefaultHttpDataSource and appends YouTube's
+ * A DataSource.Factory that wraps OkHttpDataSource and appends YouTube's
  * `&range=start-end` query parameter on each request. YouTube throttles (and
  * kills) connections that try to download full adaptive streams in one shot,
  * but honours chunked range-param requests at full speed.
@@ -24,21 +27,23 @@ class YoutubeChunkedDataSourceFactory(
 
     companion object {
         private const val TAG = "YTChunkedDS"
+        private val httpClient by lazy {
+            OkHttpClient.Builder().withOfficialHostGuard()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
         /** 10 MB chunks – large enough to avoid too many requests, small enough to dodge throttle. */
         private const val CHUNK_SIZE = 10L * 1024 * 1024
     }
 
     override fun createDataSource(): DataSource {
-        val upstream = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-            .setAllowCrossProtocolRedirects(true)
-            .createDataSource()
+        val upstream = OkHttpDataSource.Factory(httpClient).createDataSource()
         return YoutubeChunkedDataSource(upstream, chunkSizeBytes)
     }
 
     private class YoutubeChunkedDataSource(
-        private val upstream: DefaultHttpDataSource,
+        private val upstream: DataSource,
         private val chunkSize: Long
     ) : DataSource {
 

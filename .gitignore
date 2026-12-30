@@ -46,7 +46,9 @@ scripts/*
 !scripts/release_beta.py
 !scripts/tests/
 !scripts/tests/*.py
-/supabase
+/supabase/*
+!/supabase/iptv_pairing.sql
+!/supabase/iptv_pairing_test.sql
 /SUPPORTER_COSMETICS.md
 tv-samples
 HOME_UI_OPTIMIZATION_NOTES.local.md

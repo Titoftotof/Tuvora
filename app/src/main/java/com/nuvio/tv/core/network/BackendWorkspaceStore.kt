@@ -29,22 +29,23 @@ object BackendWorkspaceStore {
     fun initialize(base: Context) {
         if (selected != null) return
         val prefs = base.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val backend = SyncBackendDefaults.hosted()
         if (!prefs.contains("selected")) {
             // Adopt existing files IN PLACE: no copies of live databases or encrypted envelopes.
-            // Both legacy selector choices used the personal endpoint in the shipped configuration.
+            // Fresh installs also always default to the personal self-hosted backend.
             val existing = File(base.filesDir, "datastore").listFiles()?.isNotEmpty() == true ||
                 base.getSharedPreferences("nuvio_sync_backend", Context.MODE_PRIVATE).contains("selection_payload_v1") ||
                 File(base.applicationInfo.dataDir, "shared_prefs").listFiles()
                     ?.any { it.name.startsWith("secure_credentials_") } == true
-            val backend = if (existing) SyncBackendDefaults.hosted() else SyncBackendDefaults.nuvio()
             val editor = prefs.edit().putString("selected", backend.id)
             if (existing) editor.putString("legacy_identity", identity(backend))
             check(editor.commit()) { "Unable to initialize workspace" }
+        } else if (prefs.getString("selected", null) != backend.id) {
+            // Any device previously pointed at the removed official backend is migrated to personal.
+            check(prefs.edit().putString("selected", backend.id).commit()) { "Unable to initialize workspace" }
         }
-        val id = checkNotNull(prefs.getString("selected", null))
-        val backend = checkNotNull(SyncBackendDefaults.byId(id))
         val key = identity(backend)
-        selected = Workspace(id, key, prefs.getString("legacy_identity", null) == key)
+        selected = Workspace(backend.id, key, prefs.getString("legacy_identity", null) == key)
     }
 
     fun wrap(base: Context): Context {

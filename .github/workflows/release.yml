@@ -8,8 +8,7 @@ name: Release
 #   RELEASE_STORE_PASSWORD    keystore password
 #   RELEASE_KEY_ALIAS         key alias
 #   RELEASE_KEY_PASSWORD      key password
-#   SUPABASE_URL / SUPABASE_ANON_KEY   (optional) bake login into the release
-#   POSTHOG_CLI_API_KEY  personal key with Error Tracking write + organization read
+#   SUPABASE_ANON_KEY   public key for the pinned project
 #
 # Play Store upload AAB (playstore flavor) signs with a SEPARATE dedicated key —
 # the GitHub-release key must never change (the in-app updater needs signature
@@ -51,10 +50,6 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      POSTHOG_CLI_HOST: https://us.posthog.com
-      POSTHOG_CLI_PROJECT_ID: '494529'
-      POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -87,16 +82,6 @@ jobs:
       - name: Install SDK packages
         run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Install PostHog symbol uploader
-        env:
-          POSTHOG_CLI_API_KEY: ${{ secrets.POSTHOG_CLI_API_KEY }}
-        run: |
-          if [ -n "$POSTHOG_CLI_API_KEY" ]; then
-            npm install --global @posthog/cli@0.10.0
-          else
-            echo "POSTHOG_CLI_API_KEY is not set, skipping PostHog CLI install."
-          fi
-
       - name: Setup signing keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -116,7 +101,6 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
@@ -130,7 +114,6 @@ jobs:
             echo "NUVIO_RELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD:-815787}"
             echo "NUVIO_RELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS:-nuviotv}"
             echo "NUVIO_RELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD:-815787}"
-            echo "SUPABASE_URL=$SUPABASE_URL"
             echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
             echo "TMDB_API_KEY=$TMDB_API_KEY"
             echo "TRAKT_CLIENT_ID=$TRAKT_CLIENT_ID"
@@ -230,39 +213,6 @@ jobs:
           status: completed
           changesNotSentForReview: ${{ inputs.play_manual_review || false }}
 
-      # The download links people actually use — tuvora.co/tv, and the aftv.news Downloader code
-      # pointing at it — are not a lookup. The site serves whatever a release last told it, so tell
-      # it now. This is the step that makes a released build reachable; if it fails the release is
-      # published but the short URL still serves the previous build, so it fails the job loudly.
-      - name: Publish the download pointer to tuvora.co
-        if: ${{ !cancelled() && steps.github_release.outcome == 'success' }}
-        env:
-          RELEASE_TOKEN: ${{ secrets.TUVORA_RELEASE_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          TAG: ${{ steps.ver.outputs.tag }}
-        run: |
-          if [ -z "$RELEASE_TOKEN" ]; then
-            echo "::warning::TUVORA_RELEASE_TOKEN is not set — tuvora.co/tv will keep serving the previous build"
-            exit 0
-          fi
-          ASSET="Tuvora-TV-${VERSION}.apk"
-          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ASSET}"
-          curl -fsS -X POST "https://tuvora.co/api/releases" \
-            -H "authorization: Bearer $RELEASE_TOKEN" \
-            -H "content-type: application/json" \
-            -d "$(jq -n --arg p "tv" --arg t "$TAG" --arg u "$URL" --arg n "$ASSET" \
-                  '{platform:$p, tag:$t, asset_url:$u, asset_name:$n}')"
-          echo
-
-          # One request, no retry loop: the pointer is stored, not cached, so it is either right now
-          # or something is wrong.
-          TARGET=$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 20 "https://tuvora.co/tv")
-          echo "https://tuvora.co/tv -> $TARGET"
-          case "$TARGET" in
-            *"/download/${TAG}/"*) echo "✅ tuvora.co/tv serves ${TAG}" ;;
-            *) echo "::error::tuvora.co/tv serves '$TARGET', not ${TAG}"; exit 1 ;;
-          esac
-
       # Community announcements — no-ops until the DISCORD_/TELEGRAM_ secrets exist.
       # Never fails the release (all curl errors are swallowed).
       - name: Announce release (Discord + Telegram)
@@ -277,8 +227,7 @@ jobs:
             "Tuvora TV ${VERSION} is out! 🎉" \
             "" \
             "⬇️ APK: https://github.com/${{ github.repository }}/releases/tag/v${VERSION}" \
-            "🏪 Play beta: join https://groups.google.com/g/tuvora-testers then https://play.google.com/apps/testing/com.tuvora.tv" \
-            "📖 Guides: https://tuvora.co/guides")
+            "Tuvora TV: https://titoftotof.github.io/Tuvora/")
           if [ -n "$DISCORD_WEBHOOK_URL" ]; then
             jq -n --arg c "$MSG" '{content: $c}' | \
               curl -fsS -H 'Content-Type: application/json' -d @- "$DISCORD_WEBHOOK_URL" \

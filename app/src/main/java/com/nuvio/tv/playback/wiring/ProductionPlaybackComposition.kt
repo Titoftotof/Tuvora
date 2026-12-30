@@ -127,7 +127,9 @@ internal class ProductionPlaybackSessionFactory @Inject constructor(
     private val playerMemoryBudget: com.nuvio.tv.core.contracts.PlayerMemoryBudget,
 ) {
     private val appContext = context.applicationContext
-    private val strictPlaybackHttpClient = OkHttpClient.Builder().build()
+    private val strictPlaybackHttpClient = OkHttpClient.Builder()
+        .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
+        .build()
     private val preferenceRepository = PlaybackPreferenceRepository(
         SharedPreferencesPlaybackPreferenceDocumentStore(appContext),
     )

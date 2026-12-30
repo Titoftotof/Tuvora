@@ -28,28 +28,6 @@ class SyncBackendSwitchService @Inject constructor(
     }
 
     suspend fun switchDebugBackend(backend: SyncBackendConfig): Result<Unit> = mutex.withLock {
-        // Once started, leaving the screen must not interrupt the durable selection/restart.
-        withContext(kotlinx.coroutines.NonCancellable) { runCatching {
-            check(backend.isUsableClientConfig()) { "Invalid backend configuration" }
-            check(!com.nuvio.tv.core.profile.ConfigurationMutation.active) { "Configuration copy in progress" }
-            check(!java.io.File(context.filesDir, "configuration_restore").exists()) { "Restore in progress" }
-            if (backend.id == syncBackendRepository.selectedBackend.id) return@runCatching
-            BackendWorkspaceStore.beginSwitch()
-            workspaceSwitchTransaction(
-                switchAndRestart = {
-                    authManager.disconnectForWorkspaceSwitch()
-                    com.nuvio.tv.data.local.ConfigurationSnapshotGate.mutex.withLock {
-                        withContext(Dispatchers.IO) { BackendWorkspaceStore.selectForNextLaunch(context, backend) }
-                        WorkspaceRestartActivity.launch(context)
-                    }
-                },
-                rollback = {
-                    withContext(Dispatchers.IO) {
-                        BackendWorkspaceStore.selectForNextLaunch(context, syncBackendRepository.selectedBackend)
-                    }
-                },
-                unblock = BackendWorkspaceStore::cancelSwitch,
-            )
-        } }
+        Result.failure(UnsupportedOperationException("Switching to the official server is disabled"))
     }
 }

@@ -42,6 +42,7 @@ private class SubtitleStreamHeaderScopeInterceptor(
 
 private val subtitleAutoSyncHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
         .dns(IPv4FirstDns())
         // Sidecar + auto-sync both use this client; keep timeouts generous for flaky hosts.
         .connectTimeout(12_000, TimeUnit.MILLISECONDS)

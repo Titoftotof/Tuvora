@@ -137,6 +137,17 @@ class SupportersContributorsViewModel @Inject constructor(
         val current = _uiState.value
         if (current.isSupportersLoading) return
         if (!force && current.hasLoadedSupporters) return
+        if (com.nuvio.tv.BuildConfig.SUPPORTERS_API_BASE_URL.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isSupportersLoading = false,
+                    hasLoadedSupporters = true,
+                    supporters = emptyList(),
+                    supportersErrorMessage = null
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update {

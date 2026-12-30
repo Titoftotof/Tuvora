@@ -98,8 +98,8 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
             .build()
 
     companion object {
-        // Public client-side key — safe to ship in the binary.
-        const val POSTHOG_PROJECT_TOKEN = "phc_o824qv3fcxKW9NvF4K6mYKX3rScK5CBQzrSx4RQ5b6ye"
+        // Fork: third-party PostHog telemetry is disabled by default (empty token = inert).
+        const val POSTHOG_PROJECT_TOKEN = ""
         const val POSTHOG_HOST = "https://us.i.posthog.com"
 
         /**
@@ -194,62 +194,64 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
                 }
             }
         val app = this
-        com.nuvio.tv.core.telemetry.AnalyticsStartup.begin(
-            analyticsLane,
-            object : com.nuvio.tv.core.telemetry.AnalyticsStartup.Sdk {
-                override fun setup() = PostHogAndroid.setup(
-                    app,
-                    PostHogAndroidConfig(
-                        apiKey = POSTHOG_PROJECT_TOKEN,
-                        host = POSTHOG_HOST
-                    ).apply {
-                        // Capture uncaught exceptions as $exception events (where the app breaks).
-                        errorTrackingConfig.autoCapture = true
-                        // Stay opted-out until the persisted consent collector settles right behind setup.
-                        optOut = true
-                        // This consent is for crash diagnostics, not general product analytics.
-                        captureApplicationLifecycleEvents = false
-                        captureScreenViews = false
-                        sendFeatureFlagEvent = false
-                        preloadFeatureFlags = false
-                        surveys = false
-                        // Deep-link autocapture records Intent.data verbatim, including OAuth code/state.
-                        captureDeepLinks = false
-                        // Explicit privacy defaults: remote config must never activate replay, screenshots,
-                        // logcat collection, tracing headers, or the structured-log upload path.
-                        sessionReplay = false
-                        sessionReplayConfig.screenshot = false
-                        sessionReplayConfig.captureLogcat = false
-                        tracingHeaders = emptyList()
-                        logs.addBeforeSend(PostHogBeforeSendLog { null })
-                        addBeforeSend(PostHogBeforeSend { event ->
-                            if (PostHogPrivacy.shouldDropEvent(event.event)) null
-                            else event.copy(
-                                properties = PostHogPrivacy.sanitize(event.properties.orEmpty()).toMutableMap(),
-                            )
-                        })
-                        // Upload queued events quickly after launch: a crash queued by the previous
-                        // run must ship before the user navigates back into whatever crashed
-                        // (the default 30s starved uploads during crash-loops).
-                        flushIntervalSeconds = 10
-                        // SDK logcat diagnostics in debug builds only.
-                        debug = BuildConfig.DEBUG
-                    }
-                )
+        if (POSTHOG_PROJECT_TOKEN.isNotBlank()) {
+            com.nuvio.tv.core.telemetry.AnalyticsStartup.begin(
+                analyticsLane,
+                object : com.nuvio.tv.core.telemetry.AnalyticsStartup.Sdk {
+                    override fun setup() = PostHogAndroid.setup(
+                        app,
+                        PostHogAndroidConfig(
+                            apiKey = POSTHOG_PROJECT_TOKEN,
+                            host = POSTHOG_HOST
+                        ).apply {
+                            // Capture uncaught exceptions as $exception events (where the app breaks).
+                            errorTrackingConfig.autoCapture = true
+                            // Stay opted-out until the persisted consent collector settles right behind setup.
+                            optOut = true
+                            // This consent is for crash diagnostics, not general product analytics.
+                            captureApplicationLifecycleEvents = false
+                            captureScreenViews = false
+                            sendFeatureFlagEvent = false
+                            preloadFeatureFlags = false
+                            surveys = false
+                            // Deep-link autocapture records Intent.data verbatim, including OAuth code/state.
+                            captureDeepLinks = false
+                            // Explicit privacy defaults: remote config must never activate replay, screenshots,
+                            // logcat collection, tracing headers, or the structured-log upload path.
+                            sessionReplay = false
+                            sessionReplayConfig.screenshot = false
+                            sessionReplayConfig.captureLogcat = false
+                            tracingHeaders = emptyList()
+                            logs.addBeforeSend(PostHogBeforeSendLog { null })
+                            addBeforeSend(PostHogBeforeSend { event ->
+                                if (PostHogPrivacy.shouldDropEvent(event.event)) null
+                                else event.copy(
+                                    properties = PostHogPrivacy.sanitize(event.properties.orEmpty()).toMutableMap(),
+                                )
+                            })
+                            // Upload queued events quickly after launch: a crash queued by the previous
+                            // run must ship before the user navigates back into whatever crashed
+                            // (the default 30s starved uploads during crash-loops).
+                            flushIntervalSeconds = 10
+                            // SDK logcat diagnostics in debug builds only.
+                            debug = BuildConfig.DEBUG
+                        }
+                    )
 
-                override fun register(key: String, value: Any) = PostHog.register(key, value)
-            },
-        ) {
-            listOf(PostHogPrivacy.GEOIP_DISABLE_PROPERTY to true)
-        }
-        analyticsConsentScope.launch {
-            var pendingExitsReported = false
-            sentrySettingsDataStore.enabled.distinctUntilChanged().collect { enabled ->
-                val reportExitsNow = enabled && !pendingExitsReported
-                if (reportExitsNow) pendingExitsReported = true
-                analyticsLane.submit {
-                    if (enabled) PostHog.optIn() else PostHog.optOut()
-                    if (reportExitsNow) AppExitReporter.reportPendingExits(this@NuvioApplication)
+                    override fun register(key: String, value: Any) = PostHog.register(key, value)
+                },
+            ) {
+                listOf(PostHogPrivacy.GEOIP_DISABLE_PROPERTY to true)
+            }
+            analyticsConsentScope.launch {
+                var pendingExitsReported = false
+                sentrySettingsDataStore.enabled.distinctUntilChanged().collect { enabled ->
+                    val reportExitsNow = enabled && !pendingExitsReported
+                    if (reportExitsNow) pendingExitsReported = true
+                    analyticsLane.submit {
+                        if (enabled) PostHog.optIn() else PostHog.optOut()
+                        if (reportExitsNow) AppExitReporter.reportPendingExits(this@NuvioApplication)
+                    }
                 }
             }
         }
@@ -303,6 +305,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
                 maxRequestsPerHost = 16
             }
             OkHttpClient.Builder()
+                .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
                 .dispatcher(imageDispatcher)
                 .dns(IPv4FirstDns())
                 .socketFactory(NoDelaySocketFactory)

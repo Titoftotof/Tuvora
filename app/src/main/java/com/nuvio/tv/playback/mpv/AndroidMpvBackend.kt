@@ -267,7 +267,9 @@ internal class AndroidMpvBackend(
         }
 
     override suspend fun start(): PlaybackResult<Unit> = onNativeLane(FailurePhase.ENGINE_START) {
-        if (lifecycle != MpvBackendLifecycle.ATTACHED) return@onNativeLane stateFailure(FailurePhase.ENGINE_START)
+        if (lifecycle != MpvBackendLifecycle.ATTACHED ||
+            !com.nuvio.tv.core.network.OfficialHostGuard.permitsMedia(plan.url)
+        ) return@onNativeLane stateFailure(FailurePhase.ENGINE_START)
         try {
             applyRuntime(plan)
             core.setBoolean("pause", plan.startPaused)

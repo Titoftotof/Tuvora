@@ -182,14 +182,14 @@ class IptvPairingPayloadTest {
     }
 
     @Test
-    fun `pairing web url appends the code as a query param`() {
+    fun `pairing code stays in the fragment instead of the HTTP request`() {
         assertEquals(
-            "https://tuvora.co/iptv-pairing/?code=ABC123",
-            pairingWebUrl("https://tuvora.co/iptv-pairing/", "ABC123")
+            "https://titoftotof.github.io/Tuvora/iptv-pairing/#code=ABC123",
+            pairingWebUrl("https://titoftotof.github.io/Tuvora/iptv-pairing/", "ABC123")
         )
         // Tolerates an existing query string.
         assertEquals(
-            "https://example.com/pair?ref=1&code=XYZ789",
+            "https://example.com/pair?ref=1#code=XYZ789",
             pairingWebUrl("https://example.com/pair?ref=1", "XYZ789")
         )
     }

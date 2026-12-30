@@ -39,7 +39,7 @@ class TuvoraSchemeTest {
     @Test
     fun generatedAppLinksUseTuvora() {
         assertEquals("custom-server invite", "tuvora://party/ABC234", partyInviteLink("abc234", isCustomServer = true))
-        assertEquals("official invite stays the web link", "https://tuvora.co/party/ABC234", partyInviteLink("ABC234", isCustomServer = false))
+        assertEquals("personal invite stays in the app", "tuvora://party/ABC234", partyInviteLink("ABC234", isCustomServer = false))
         val party = ActiveParty(
             id = "p", code = "ABC234", memberId = "m", hostMemberId = "m", members = emptyList(),
             presence = emptyMap(), media = PartyMedia(type = "movie", metaId = "tt1", metaType = "movie"),

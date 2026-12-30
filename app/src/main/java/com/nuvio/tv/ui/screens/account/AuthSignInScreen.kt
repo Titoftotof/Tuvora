@@ -155,15 +155,6 @@ fun AuthSignInScreen(
                 )
             }
 
-            if (uiState.debugBackendSwitchEnabled) {
-                Spacer(modifier = Modifier.height(18.dp))
-                DebugSyncBackendSwitchCard(
-                    uiState = uiState,
-                    requireConfirmation = false,
-                    onSwitchBackend = viewModel::switchDebugBackend
-                )
-            }
-
             Spacer(modifier = Modifier.height(22.dp))
             Button(
                 onClick = { submit() },

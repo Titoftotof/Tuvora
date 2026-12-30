@@ -140,6 +140,7 @@ internal object ServerDiscoveryPolicy {
 @Singleton
 class ServerDiscoveryService @Inject constructor() {
     private val client = OkHttpClient.Builder()
+        .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)

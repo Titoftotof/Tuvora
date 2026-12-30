@@ -191,6 +191,7 @@ class CollectionManagementViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val client = okhttp3.OkHttpClient.Builder()
+                    .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
                     .dns(com.nuvio.tv.core.network.IPv4FirstDns())
                     .socketFactory(com.nuvio.tv.core.network.NoDelaySocketFactory)
                     .build()

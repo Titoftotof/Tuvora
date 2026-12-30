@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.di
 
+import com.nuvio.tv.core.network.withOfficialHostGuard
+
 import android.content.Context
 import android.os.Build
 import com.nuvio.tv.BuildConfig
@@ -61,6 +63,7 @@ object MediaServerModule {
         ).runOnce()
         android.util.Log.i("MediaServerMigration", migration.toString())
         val http = OkHttpClient.Builder()
+            .withOfficialHostGuard()
             .socketFactory(NoDelaySocketFactory)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

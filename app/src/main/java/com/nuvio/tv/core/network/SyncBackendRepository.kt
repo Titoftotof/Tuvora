@@ -34,7 +34,7 @@ class SyncBackendRepository @Inject constructor(
     }
 
     fun debugSelectableBackends(): List<SyncBackendConfig> =
-        listOf(SyncBackendDefaults.nuvio(), SyncBackendDefaults.hosted()).filter { it.isUsableClientConfig() }
+        listOf(SyncBackendDefaults.hosted()).filter { it.isUsableClientConfig() }
 
     suspend fun refreshFromManifest(): SyncBackendRefreshResult {
         ensureLoaded()

@@ -58,45 +58,43 @@ class PlaylistPrivacyProbeTest {
         val profiles = mockk<ProfileManager>()
         every { profiles.activeProfileId } returns MutableStateFlow(1)
         val personal = SyncBackendDefaults.hosted()
-        val official = SyncBackendDefaults.nuvio()
-        assertNotEquals(URI(personal.supabaseUrl).host, URI(official.supabaseUrl).host)
-        for (backend in listOf(personal, official)) {
-            // Capture the serialized PostgREST request in memory. No real key, session or socket.
-            val engine = MockEngine { request ->
-                when (request.url.encodedPath.substringAfterLast('/')) {
-                    "sync_pull_iptv_playlists_v2" -> respond("""{"revision":0,"playlists":[]}""")
-                    "sync_push_iptv_playlists_v2" -> respond("""{"status":"ok","revision":1}""")
-                    else -> respond("[]")
-                }
+        assertNull("official backend must not be registered", SyncBackendDefaults.byId("nuvio"))
+        assertNotEquals("qsonncwknzdixurjyqap.supabase.co", URI(personal.supabaseUrl).host)
+        // Capture the serialized PostgREST request in memory. No real key, session or socket.
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "sync_pull_iptv_playlists_v2" -> respond("""{"revision":0,"playlists":[]}""")
+                "sync_push_iptv_playlists_v2" -> respond("""{"status":"ok","revision":1}""")
+                else -> respond("[]")
             }
-            val client = createSupabaseClient(backend.normalizedSupabaseUrl, "sb_publishable_fake") {
-                httpEngine = engine
-                install(Postgrest)
+        }
+        val client = createSupabaseClient(personal.normalizedSupabaseUrl, "sb_publishable_fake") {
+            httpEngine = engine
+            install(Postgrest)
+        }
+        try {
+            val provider = mockk<SyncBackendSupabaseProvider>()
+            every { provider.postgrest } returns client.postgrest
+            val service = XtreamAccountSyncService(provider, mockk(), store, profiles,
+                mockk(), mockk(relaxed = true), rekeyer, mockk(relaxed = true), mockk(relaxed = true))
+            service.pushToRemote().getOrThrow()
+            service.runV2Sync().getOrThrow()
+            val requests = engine.requestHistory
+            assertEquals(listOf("sync_push_iptv_playlists", "sync_pull_iptv_playlists_v2",
+                "sync_push_iptv_playlists_v2"), requests.map { it.url.encodedPath.substringAfterLast('/') })
+            requests.forEach { assertEquals(URI(personal.normalizedSupabaseUrl).host, it.url.host) }
+            for (request in listOf(requests.first(), requests.last())) {
+                val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                val rows = body.getValue("p_playlists").jsonArray
+                assertEquals(JsonPrimitive(parts[2]), rows[0].jsonObject["username"])
+                assertEquals(JsonPrimitive(parts[3]), rows[0].jsonObject["password"])
+                assertEquals(JsonPrimitive(url), rows[1].jsonObject["url"])
+                assertEquals(JsonPrimitive(file.fileName), rows[2].jsonObject["file_name"])
+                assertFalse(rows[2].toString().contains(parts[3]))
+                assertFalse(body.toString().contains(entries.single()))
             }
-            try {
-                val provider = mockk<SyncBackendSupabaseProvider>()
-                every { provider.postgrest } returns client.postgrest
-                val service = XtreamAccountSyncService(provider, mockk(), store, profiles,
-                    mockk(), mockk(relaxed = true), rekeyer, mockk(relaxed = true), mockk(relaxed = true))
-                service.pushToRemote().getOrThrow()
-                service.runV2Sync().getOrThrow()
-                val requests = engine.requestHistory
-                assertEquals(listOf("sync_push_iptv_playlists", "sync_pull_iptv_playlists_v2",
-                    "sync_push_iptv_playlists_v2"), requests.map { it.url.encodedPath.substringAfterLast('/') })
-                requests.forEach { assertEquals(URI(backend.normalizedSupabaseUrl).host, it.url.host) }
-                for (request in listOf(requests.first(), requests.last())) {
-                    val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
-                    val rows = body.getValue("p_playlists").jsonArray
-                    assertEquals(JsonPrimitive(parts[2]), rows[0].jsonObject["username"])
-                    assertEquals(JsonPrimitive(parts[3]), rows[0].jsonObject["password"])
-                    assertEquals(JsonPrimitive(url), rows[1].jsonObject["url"])
-                    assertEquals(JsonPrimitive(file.fileName), rows[2].jsonObject["file_name"])
-                    assertFalse(rows[2].toString().contains(parts[3]))
-                    assertFalse(body.toString().contains(entries.single()))
-                }
-            } finally {
-                client.close()
-            }
+        } finally {
+            client.close()
         }
     }
 }

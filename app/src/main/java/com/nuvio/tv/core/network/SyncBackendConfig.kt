@@ -93,11 +93,6 @@ internal data class StoredSyncBackendSelection(
 )
 
 object SyncBackendDefaults {
-    // Public website client configuration; never use service_role / sb_secret keys here.
-    const val OFFICIAL_URL = "https://qsonncwknzdixurjyqap.supabase.co"
-    const val OFFICIAL_PUBLIC_KEY = "sb_publishable_WNnOu03ivQUcqVCxoREBMA_L9sgl94X"
-    const val OFFICIAL_LOGIN_URL = "https://qsonncwknzdixurjyqap.functions.supabase.co/tv-login-approve"
-
     fun hosted(): SyncBackendConfig =
         SyncBackendConfig(
             id = SYNC_BACKEND_HOSTED_ID,
@@ -116,22 +111,9 @@ object SyncBackendDefaults {
             schemaVersion = 1,
         ).normalized()
 
-    fun nuvio(): SyncBackendConfig =
-        SyncBackendConfig(
-            id = SYNC_BACKEND_NUVIO_ID,
-            displayName = "Tuvora officiel",
-            supabaseUrl = OFFICIAL_URL,
-            anonKey = OFFICIAL_PUBLIC_KEY,
-            avatarPublicBaseUrl = "$OFFICIAL_URL/storage/v1/object/public/avatars",
-            tvLoginWebBaseUrl = OFFICIAL_LOGIN_URL,
-            allowedQrOrigins = setOf("https://qsonncwknzdixurjyqap.functions.supabase.co", "https://tuvora.co"),
-            schemaVersion = 1,
-        ).normalized()
-
     fun byId(id: String): SyncBackendConfig? =
         when (id.trim().lowercase()) {
             SYNC_BACKEND_HOSTED_ID -> hosted()
-            SYNC_BACKEND_NUVIO_ID -> nuvio()
             else -> null
         }
 }
@@ -151,8 +133,8 @@ internal fun SyncBackendManifest.backendConfigForActiveBackend(): SyncBackendCon
 }
 
 internal fun SyncBackendConfig.isUsableClientConfig(): Boolean =
-    id in setOf(SYNC_BACKEND_HOSTED_ID, SYNC_BACKEND_NUVIO_ID) &&
-        isHttpsEndpoint(normalizedSupabaseUrl) &&
+    id == SYNC_BACKEND_HOSTED_ID &&
+        OfficialHostGuard.isPersonalSupabaseUrl(normalizedSupabaseUrl) &&
         anonKey.isNotBlank() &&
         !anonKey.startsWith("<") &&
         !anonKey.startsWith("sb_secret_") &&

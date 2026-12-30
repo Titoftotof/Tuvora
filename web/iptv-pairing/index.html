@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://athgklmjipltuskdfvov.supabase.co; base-uri 'none'; form-action 'none'">
+  <title>Ajouter une playlist IPTV — Tuvora</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+<main>
+  <p class="brand">TUVORA</p>
+  <h1>Ajouter une playlist IPTV</h1>
+  <p>Envoyez votre playlist directement vers votre téléviseur via votre serveur Supabase personnel.</p>
+  <p id="status" role="status" aria-live="polite">Préparation…</p>
+  <noscript>Activez JavaScript pour utiliser cette page.</noscript>
+
+  <form id="pairing-form" method="post" hidden>
+    <label for="code">Code affiché sur la TV (6 caractères)</label>
+    <input id="code" name="code" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="6" placeholder="ABC123" required>
+
+    <label for="sourceType">Type de playlist</label>
+    <select id="sourceType" name="sourceType">
+      <option value="xtream">Xtream Codes</option>
+      <option value="m3u_url">URL M3U</option>
+      <option value="stalker">Portail Stalker / MAG</option>
+    </select>
+
+    <label for="name">Nom de la playlist (optionnel)</label>
+    <input id="name" name="name" type="text" autocomplete="off" maxlength="120" placeholder="Ma playlist">
+
+    <section id="fields-xtream">
+      <label for="xtreamBaseUrl">Adresse du serveur (URL)</label>
+      <input id="xtreamBaseUrl" name="xtreamBaseUrl" type="url" autocomplete="off" placeholder="http://serveur.exemple:8080">
+      <label for="xtreamUsername">Nom d’utilisateur</label>
+      <input id="xtreamUsername" name="xtreamUsername" type="text" autocomplete="off">
+      <label for="xtreamPassword">Mot de passe</label>
+      <input id="xtreamPassword" name="xtreamPassword" type="password" autocomplete="off">
+      <label for="xtreamUserAgent">User-Agent (optionnel)</label>
+      <input id="xtreamUserAgent" name="xtreamUserAgent" type="text" autocomplete="off">
+    </section>
+
+    <section id="fields-m3u" hidden>
+      <label for="m3uUrl">URL complète de la playlist M3U</label>
+      <input id="m3uUrl" name="m3uUrl" type="url" autocomplete="off" placeholder="http://serveur.exemple/get.php?...">
+      <label for="m3uUserAgent">User-Agent (optionnel)</label>
+      <input id="m3uUserAgent" name="m3uUserAgent" type="text" autocomplete="off">
+    </section>
+
+    <section id="fields-stalker" hidden>
+      <label for="stalkerPortalUrl">URL du portail</label>
+      <input id="stalkerPortalUrl" name="stalkerPortalUrl" type="url" autocomplete="off" placeholder="http://portail.exemple/c/">
+      <label for="stalkerMac">Adresse MAC</label>
+      <input id="stalkerMac" name="stalkerMac" type="text" autocomplete="off" placeholder="00:1A:79:XX:XX:XX">
+      <label for="stalkerUsername">Identifiant (optionnel)</label>
+      <input id="stalkerUsername" name="stalkerUsername" type="text" autocomplete="off">
+      <label for="stalkerPassword">Mot de passe (optionnel)</label>
+      <input id="stalkerPassword" name="stalkerPassword" type="password" autocomplete="off">
+      <details>
+        <summary>Options avancées Stalker</summary>
+        <label for="stalkerSerial">Numéro de série (optionnel)</label>
+        <input id="stalkerSerial" name="stalkerSerial" type="text" autocomplete="off">
+        <label for="stalkerDeviceId">Device ID (optionnel)</label>
+        <input id="stalkerDeviceId" name="stalkerDeviceId" type="text" autocomplete="off">
+        <label for="stalkerDeviceId2">Device ID 2 (optionnel)</label>
+        <input id="stalkerDeviceId2" name="stalkerDeviceId2" type="text" autocomplete="off">
+        <label for="stalkerSignature">Signature (optionnel)</label>
+        <input id="stalkerSignature" name="stalkerSignature" type="text" autocomplete="off">
+        <label for="stalkerStbModel">Modèle STB (optionnel)</label>
+        <input id="stalkerStbModel" name="stalkerStbModel" type="text" autocomplete="off" placeholder="MAG254">
+        <label for="stalkerHwVersion">Version matérielle (optionnel)</label>
+        <input id="stalkerHwVersion" name="stalkerHwVersion" type="text" autocomplete="off">
+      </details>
+    </section>
+
+    <label for="epgUrl">URL EPG XMLTV (optionnel)</label>
+    <input id="epgUrl" name="epgUrl" type="url" autocomplete="off" placeholder="http://serveur.exemple/xmltv.php">
+
+    <button id="submit" type="submit">Envoyer vers la TV</button>
+  </form>
+
+  <p class="footnote">Hébergé sur votre page personnelle — aucune donnée n’est transmise à un serveur tiers.</p>
+</main>
+</body>
+</html>

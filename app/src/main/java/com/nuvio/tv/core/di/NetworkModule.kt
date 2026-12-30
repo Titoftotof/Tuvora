@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.di
 
+import com.nuvio.tv.core.network.withOfficialHostGuard
+
 import android.content.Context
 import android.util.Log
 import com.nuvio.tv.BuildConfig
@@ -120,6 +122,7 @@ object NetworkModule {
     @Singleton
     fun provideOkHttpClient(@ApplicationContext context: Context): OkHttpClient {
         return OkHttpClient.Builder()
+            .withOfficialHostGuard()
             .dns(IPv4FirstDns())
             .addInterceptor(com.nuvio.tv.core.diagnostics.HttpTraceInterceptor("API"))
             .socketFactory(NoDelaySocketFactory)
@@ -210,6 +213,7 @@ object NetworkModule {
     @Singleton
     @Named("customServerAuth")
     fun provideCustomServerAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .withOfficialHostGuard()
         .dns(IPv4FirstDns())
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -233,6 +237,7 @@ object NetworkModule {
     @Named("directDebrid")
     fun provideDirectDebridOkHttpClient(): OkHttpClient =
         OkHttpClient.Builder()
+            .withOfficialHostGuard()
             .dns(IPv4FirstDns())
             .socketFactory(NoDelaySocketFactory)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -269,6 +274,7 @@ object NetworkModule {
             init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
         }
         return OkHttpClient.Builder()
+            .withOfficialHostGuard()
             .dns(IPv4FirstDns())
             .addInterceptor(com.nuvio.tv.core.diagnostics.HttpTraceInterceptor("M3U"))
             .sslSocketFactory(sslContext.socketFactory, trustAllManager)
@@ -297,6 +303,7 @@ object NetworkModule {
             init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
         }
         return OkHttpClient.Builder()
+            .withOfficialHostGuard()
             .dns(IPv4FirstDns())
             .addInterceptor(com.nuvio.tv.core.diagnostics.HttpTraceInterceptor("STK"))
             .sslSocketFactory(sslContext.socketFactory, trustAllManager)
@@ -310,6 +317,7 @@ object NetworkModule {
     @Singleton
     @Named("simkl")
     fun provideSimklOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .withOfficialHostGuard()
         .dns(IPv4FirstDns())
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -622,7 +630,7 @@ object NetworkModule {
     @Named("supporters")
     fun provideSupportersRetrofit(okHttpClient: OkHttpClient, moshi: Moshi): Retrofit =
         Retrofit.Builder()
-            .baseUrl(normalizedBaseUrl(BuildConfig.SUPPORTERS_API_BASE_URL, "https://nuvio.tv/"))
+            .baseUrl(normalizedBaseUrl(BuildConfig.SUPPORTERS_API_BASE_URL, "https://localhost/"))
             .client(okHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()

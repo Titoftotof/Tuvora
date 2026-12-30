@@ -119,6 +119,7 @@ internal object PlaylistLivePlaybackClient {
             init(null, arrayOf<javax.net.ssl.TrustManager>(trustAll), java.security.SecureRandom())
         }
         OkHttpClient.Builder()
+            .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
             .sslSocketFactory(ssl.socketFactory, trustAll)
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(8, TimeUnit.SECONDS)

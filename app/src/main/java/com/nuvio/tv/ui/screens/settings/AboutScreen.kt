@@ -52,8 +52,8 @@ import com.nuvio.tv.updater.UpdateViewModel
 // Permanent Discord invite. On TV this is never opened as a URL - most Android TV devices ship no
 // browser at all, so ACTION_VIEW would throw ActivityNotFoundException. It's rendered as a QR for
 // the viewer's phone instead, the same way the addon and donate flows hand a URL off the telly.
-private const val DISCORD_URL = "https://discord.gg/wFu9T2nS8X"
-private const val PRIVACY_URL = "https://tuvora.co/privacy"
+private const val DISCORD_URL = "https://github.com/Titoftotof/Tuvora"
+private const val PRIVACY_URL = "https://titoftotof.github.io/Tuvora/"
 
 /** A URL currently shown as a QR hand-off. */
 private data class AboutQrLink(val url: String, val instructionRes: Int)

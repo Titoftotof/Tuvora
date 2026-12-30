@@ -3,7 +3,9 @@
 const API = "https://athgklmjipltuskdfvov.supabase.co";
 const KEY = "sb_publishable_hgibv-HY_9aguZ-xB6KpGg_tzTjWdeR";
 const $ = (id) => document.getElementById(id);
-const code = new URLSearchParams(location.search).get("code") || "";
+// New QR codes keep the code out of the HTTP request. Accept older TVs during rollout.
+const code = new URLSearchParams(location.hash.slice(1)).get("code") ||
+  new URLSearchParams(location.search).get("code") || "";
 let token = null, signup = false, busy = false, expiresAt = 0;
 const validCode = /^[a-f0-9]{48}$/.test(code);
 // Confirmation-email redirects may contain credentials; never retain them.
@@ -32,7 +34,7 @@ async function request(path, body, authenticated = false) {
   if (authenticated) headers.Authorization = "Bearer " + token;
   const response = await fetch(API + path, {
     method: "POST", headers, body: JSON.stringify(body),
-    cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(15000),
+    cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.msg || data.message || data.error_description || data.error || String(response.status));

@@ -7,7 +7,7 @@ name: Build APK
 # or a pre-release sanity check (it also runs the unit tests).
 # The debug build signs with the release config; CI generates a throwaway keystore
 # using the passwords already defaulted in app/build.gradle.kts.
-# Optional: set repo secrets SUPABASE_URL / SUPABASE_ANON_KEY to bake login into the CI APK.
+# Optional: set repo secrets SUPABASE_ANON_KEY to bake login into the CI APK.
 
 on:
   workflow_dispatch:
@@ -46,7 +46,6 @@ jobs:
       - name: Configure local.properties
         run: |
           {
-            echo "SUPABASE_URL=${{ secrets.SUPABASE_URL }}"
             echo "SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}"
             echo "TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}"
             echo "TRAKT_CLIENT_ID=${{ secrets.TRAKT_CLIENT_ID }}"

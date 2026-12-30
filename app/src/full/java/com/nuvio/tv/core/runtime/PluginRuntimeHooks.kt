@@ -50,6 +50,7 @@ object PluginRuntimeHooks {
 
             try {
                 app.baseClient = OkHttpClient.Builder()
+                    .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
                     .dns(com.nuvio.tv.core.network.IPv4FirstDns())
                     .cookieJar(NuvioApplication.extensionCookieJar)
                     .followRedirects(true)

@@ -264,7 +264,7 @@ private fun PairingCodeColumn(uiState: IptvPairingUiState, remainingMillis: Long
             )
             Spacer(Modifier.height(NuvioTheme.spacing.xxs))
             Text(
-                text = url,
+                text = url.substringBefore('#'),
                 style = MaterialTheme.typography.bodySmall,
                 color = NuvioTheme.colors.TextPrimary,
                 // The URL is the only thing here long enough to need a cap; it used to sit on the

@@ -42,7 +42,7 @@ class IptvPairingManager @Inject constructor(
     /**
      * Creates a pairing session: generates a 6-char code + a random device secret, sends the
      * secret's hash to `create_iptv_pairing`, and returns everything the screen needs (incl. the
-     * `?code=` web URL to render as a QR). Anon-safe: no session required.
+     * `#code=` web URL to render as a QR). Anon-safe: no session required.
      */
     suspend fun createPairing(webBaseUrl: String): Result<Pairing> {
         return try {
@@ -55,12 +55,12 @@ class IptvPairingManager @Inject constructor(
             val response = postgrest.rpc("create_iptv_pairing", params)
             val result = response.decodeList<IptvPairingStartResult>().firstOrNull()
                 ?: return Result.failure(IllegalStateException("Empty response from create_iptv_pairing"))
+            check(result.code == code) { "Unexpected pairing code" }
             Result.success(
                 Pairing(
-                    // Trust the server-normalised code (upper/trim), falling back to ours.
-                    code = result.code.ifBlank { code },
+                    code = code,
                     secret = secret,
-                    webUrl = pairingWebUrl(webBaseUrl, result.code.ifBlank { code }),
+                    webUrl = pairingWebUrl(webBaseUrl, code),
                     expiresAtIso = result.expiresAt,
                     pollIntervalSeconds = result.pollIntervalSeconds.coerceAtLeast(2)
                 )

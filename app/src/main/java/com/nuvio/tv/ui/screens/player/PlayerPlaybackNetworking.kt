@@ -8,6 +8,7 @@ import com.nuvio.tv.core.network.IPv4FirstDns
 import com.nuvio.tv.core.network.PlaybackSocketFactory
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import com.nuvio.tv.core.network.openGuardedConnection
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
@@ -56,6 +57,7 @@ internal object PlayerPlaybackNetworking {
             maxRequestsPerHost = 32
         }
         OkHttpClient.Builder()
+            .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
             .dispatcher(dispatcher)
             .dns(IPv4FirstDns())
             .socketFactory(PlaybackSocketFactory)
@@ -103,6 +105,7 @@ internal object PlayerPlaybackNetworking {
             maxRequestsPerHost = 32
         }
         OkHttpClient.Builder()
+            .apply { com.nuvio.tv.core.network.withOfficialHostGuard(this) }
             .dispatcher(dispatcher)
             .dns(IPv4FirstDns())
             .socketFactory(PlaybackSocketFactory)
@@ -199,8 +202,7 @@ internal object PlayerPlaybackNetworking {
         readTimeoutMs: Int,
         range: String? = null
     ): HttpURLConnection {
-        return (URL(url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
+        return URL(url).openGuardedConnection().apply {
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             requestMethod = method
