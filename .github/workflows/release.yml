@@ -22,8 +22,7 @@ name: Release
 # Production access is already enabled for these apps.
 
 on:
-  push:
-    tags: ['v*']
+  # Local PC builds publish signed releases directly; keep CI release manual-only.
   workflow_dispatch:
     inputs:
       version:
@@ -185,6 +184,21 @@ jobs:
             cp "$PLAYSTORE_AAB" "dist/Tuvora-TV-${{ steps.ver.outputs.version }}-playstore.aab"
           fi
           ls -la dist
+
+      - name: Verify the signing certificate of every published APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="770b663a5349d5a8b6cf1fb320cf8e844a744737e03c12607d923b41588c189c"
+          for apk in dist/*.apk; do
+            report=$(java -jar "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar" verify --print-certs "$apk")
+            actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\1/p' <<< "$report")
+            if [[ "${actual,,}" != "$expected" ]]; then
+              echo "::error::Unexpected signing certificate for $apk. Release stopped to protect existing installations."
+              exit 1
+            fi
+            echo "Verified $apk"
+          done
 
       - name: Publish GitHub Release
         id: github_release
