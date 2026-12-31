@@ -3,6 +3,7 @@ package com.nuvio.tv.core.iptv.match
 import com.nuvio.tv.core.diagnostics.LogRedaction
 import com.nuvio.tv.core.iptv.XtreamAccount
 import com.nuvio.tv.core.iptv.XtreamClient
+import com.nuvio.tv.core.iptv.buildKnownMovieStreamUrl
 import com.nuvio.tv.core.tmdb.TmdbService
 import com.nuvio.tv.domain.model.Stream
 import javax.inject.Inject
@@ -29,10 +30,17 @@ class XtreamStreamSource @Inject constructor(
     suspend fun currentLiveSid(acc: XtreamAccount, savedSid: Int): Int? =
         if (acc.sourceType == XtreamAccount.SOURCE_XTREAM) index.resolveLiveSid(acc.id, savedSid) else null
 
-    suspend fun streamsFor(acc: XtreamAccount, type: String, videoId: String, season: Int?, episode: Int?): List<Stream> =
-        streamsWithoutHeaders(acc, type, videoId, season, episode).map { com.nuvio.tv.core.iptv.StreamUserAgentPolicy.applyTo(it, acc) }
+    suspend fun streamsFor(
+        acc: XtreamAccount, type: String, videoId: String, season: Int?, episode: Int?,
+        deferMovieLookup: Boolean = false,
+    ): List<Stream> =
+        streamsWithoutHeaders(acc, type, videoId, season, episode, deferMovieLookup)
+            .map { com.nuvio.tv.core.iptv.StreamUserAgentPolicy.applyTo(it, acc) }
 
-    private suspend fun streamsWithoutHeaders(acc: XtreamAccount, type: String, videoId: String, season: Int?, episode: Int?): List<Stream> {
+    private suspend fun streamsWithoutHeaders(
+        acc: XtreamAccount, type: String, videoId: String, season: Int?, episode: Int?,
+        deferMovieLookup: Boolean,
+    ): List<Stream> {
         val kind = when (type) {
             "movie" -> MatchKind.MOVIE
             "series", "tv" -> MatchKind.SERIES
@@ -74,11 +82,15 @@ class XtreamStreamSource @Inject constructor(
                 val editions = allowed(index.byTmdb(acc.id, kind, tmdbId))
                     .ifEmpty { allowed(sameNameEditions(acc.id, kind, match.item, titles.year)) }
                 editions.map { item ->
-                    // label with the panel's own catalog name — carries 4K/NF/language tags
+                    // On 458, defer even a known extension so forceFresh rechecks only the
+                    // selected edition. Normal listings keep known URLs immediately playable.
+                    val direct = if (deferMovieLookup) "" else client.buildKnownMovieStreamUrl(acc, item.sid, item.ext)
                     xtreamStream(
                         acc = acc,
                         label = item.name,
-                        url = client.buildStreamUrl(acc, "movie", item.sid, item.ext ?: "mp4"),
+                        url = direct.ifBlank {
+                            deferredXtreamMovie(acc, item.sid, item.name)
+                        },
                     )
                 }
             }
@@ -202,20 +214,36 @@ class XtreamStreamSource @Inject constructor(
     private fun deferredMovie(acc: XtreamAccount, streamId: Int, name: String): String =
         "$DEFERRED_PREFIX${acc.id}|movie|$streamId|${name.replace('|', ' ')}"
 
+    private fun deferredXtreamMovie(acc: XtreamAccount, streamId: Int, name: String): String =
+        "$XTREAM_DEFERRED_PREFIX${acc.id}|movie|$streamId|${name.replace('|', ' ')}"
+
     private fun deferredEpisode(acc: XtreamAccount, seriesId: Int, season: Int, episode: Int): String =
         "$DEFERRED_PREFIX${acc.id}|episode|$seriesId|$season|$episode"
 
     /** Mints the real play link for a [isDeferred] URL, or null when it can't be issued.
-     *  [forceFresh] — the 401-refresh path only: bypass a static-cmd verdict (the static URL just
-     *  died); the normal pick-time resolve keeps the policy's static shortcut. */
+     *  Handles both Stalker deferred links (create_link) and Xtream VOD editions whose container
+     *  extension was absent from the bulk index (`get_vod_info` on pick).
+     *  [forceFresh] — the error-refresh path only: bypass a static-cmd verdict for Stalker or
+     *  re-check `get_vod_info` first for Xtream. */
     suspend fun resolveDeferredUrl(url: String, accounts: List<XtreamAccount>, forceFresh: Boolean = false): String? {
-        if (!isDeferred(url)) return url
-        val parts = url.removePrefix(DEFERRED_PREFIX).split("|")
-        // accountId itself contains '|' ("stalker|http://host|MAC"), so anchor on the kind marker.
-        val kindIdx = parts.indexOfFirst { it == "movie" || it == "episode" }
+        val isXtreamDeferred = url.startsWith(XTREAM_DEFERRED_PREFIX)
+        val isStalkerDeferred = url.startsWith(DEFERRED_PREFIX)
+        if (!isXtreamDeferred && !isStalkerDeferred) return url
+        val prefix = if (isXtreamDeferred) XTREAM_DEFERRED_PREFIX else DEFERRED_PREFIX
+        val parts = url.removePrefix(prefix).split("|")
+        // accountId itself contains '|' ("http://host|user" or "stalker|http://host|MAC"), so
+        // anchor on the rightmost kind marker (names have '|' stripped and trailing segments are ids).
+        val kindIdx = parts.indexOfLast { it == "movie" || it == "episode" }
         if (kindIdx <= 0) return null
         val accountId = parts.subList(0, kindIdx).joinToString("|")
         val acc = accounts.firstOrNull { it.id == accountId } ?: return null
+        if (isXtreamDeferred) {
+            return when (parts[kindIdx]) {
+                "movie" -> parts.getOrNull(kindIdx + 1)?.toIntOrNull()
+                    ?.let { client.resolveStreamUrl(acc, "movie", it, forceFresh) }
+                else -> null
+            }
+        }
         return when (parts[kindIdx]) {
             "movie" -> parts.getOrNull(kindIdx + 1)?.toIntOrNull()
                 ?.let { stalkerClient.resolveStreamUrl(acc, "movie", it, forceFresh) }
@@ -261,8 +289,10 @@ class XtreamStreamSource @Inject constructor(
         private const val MAX_SERIES_EDITIONS = 5
         private const val MAX_STALKER_EDITIONS = 5
         private const val DEFERRED_PREFIX = "stalker-deferred:"
+        private const val XTREAM_DEFERRED_PREFIX = "xtream-deferred:"
 
-        /** True for a matched Stalker source that still needs its create_link minted. */
-        fun isDeferred(url: String?): Boolean = url != null && url.startsWith(DEFERRED_PREFIX)
+        /** True for a matched IPTV source that still needs its real URL resolved on selection. */
+        fun isDeferred(url: String?): Boolean =
+            url != null && (url.startsWith(DEFERRED_PREFIX) || url.startsWith(XTREAM_DEFERRED_PREFIX))
     }
 }

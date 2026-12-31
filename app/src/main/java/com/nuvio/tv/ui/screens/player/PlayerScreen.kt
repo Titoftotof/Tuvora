@@ -964,6 +964,9 @@ fun PlayerScreen(
                         else PlayerEvent.OnReportPlaybackIssue
                     )
                 },
+                onRetry = if (uiState.iptvRetryPositionMs != null) {
+                    { viewModel.onEvent(PlayerEvent.OnRetry) }
+                } else null,
                 onBack = exitPlayerFromError
             )
         }
@@ -3055,14 +3058,16 @@ private fun ErrorOverlay(
     reportError: String?,
     onReport: () -> Unit,
     onBack: () -> Unit,
+    onRetry: (() -> Unit)?,
     isFreezeReport: Boolean = false,
     freezeReported: Boolean = false,
 ) {
     val exitFocusRequester = remember { FocusRequester() }
     val reportFocusRequester = remember { FocusRequester() }
+    val retryFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        exitFocusRequester.requestFocus()
+    LaunchedEffect(onRetry != null) {
+        if (onRetry != null) retryFocusRequester.requestFocus() else exitFocusRequester.requestFocus()
     }
 
     Box(
@@ -3149,7 +3154,7 @@ private fun ErrorOverlay(
                 DialogButton(
                     text = stringResource(R.string.player_go_back),
                     onClick = onBack,
-                    isPrimary = true,
+                    isPrimary = onRetry == null,
                     modifier = Modifier
                         .focusRequester(exitFocusRequester)
                         .then(
@@ -3160,6 +3165,15 @@ private fun ErrorOverlay(
                             }
                         )
                 )
+                if (onRetry != null) {
+                    DialogButton(
+                        text = stringResource(R.string.action_retry),
+                        onClick = onRetry,
+                        isPrimary = true,
+                        modifier = Modifier.focusRequester(retryFocusRequester)
+                            .focusProperties { left = exitFocusRequester }
+                    )
+                }
             }
         }
     }

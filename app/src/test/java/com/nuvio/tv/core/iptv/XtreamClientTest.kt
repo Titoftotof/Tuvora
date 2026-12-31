@@ -304,13 +304,34 @@ class XtreamClientTest {
     // UX20: a refused login and an unreachable server used to read the same ("Authentication
     // failed" / raw socket text). verify() now throws typed failures the save-error policy maps.
 
-    private fun clientWith(api: XtreamApi) = XtreamClient(
-        api,
-        okhttp3.OkHttpClient(),
-        Moshi.Builder().add(FlexIntAdapter).add(KotlinJsonAdapterFactory()).build(),
-        com.nuvio.tv.core.iptv.dns.PlaylistDns(),
-        PlaylistServerFailover.detached(),
-    )
+    private fun clientWith(
+        api: XtreamApi,
+        matchIndex: com.nuvio.tv.core.iptv.match.XtreamMatchIndex? = null,
+    ): XtreamClient {
+        val moshi = Moshi.Builder()
+            .add(FlexIntAdapter)
+            .add(com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseAdapter)
+            .add(KotlinJsonAdapterFactory())
+            .build()
+        return if (matchIndex != null) {
+            XtreamClient(
+                api,
+                okhttp3.OkHttpClient(),
+                moshi,
+                com.nuvio.tv.core.iptv.dns.PlaylistDns(),
+                PlaylistServerFailover.detached(),
+                matchIndex,
+            )
+        } else {
+            XtreamClient(
+                api,
+                okhttp3.OkHttpClient(),
+                moshi,
+                com.nuvio.tv.core.iptv.dns.PlaylistDns(),
+                PlaylistServerFailover.detached(),
+            )
+        }
+    }
 
     private fun userInfo(auth: Int?, status: String?) = com.nuvio.tv.data.remote.dto.XtreamUserInfoDto(
         username = "u", password = "p", auth = auth, status = status, expDate = null,
@@ -345,5 +366,129 @@ class XtreamClientTest {
         coEvery { api.getAccount(any()) } throws java.net.ConnectException("Failed to connect to /10.0.2.2:8999")
         val failure = clientWith(api).verify(acc).exceptionOrNull()
         assertEquals("mapped", PlaylistSaveError.UNREACHABLE, PlaylistSaveErrorPolicy.classify(failure!!))
+    }
+
+    @Test
+    fun `XtreamVodInfoResponseAdapter reads movie_data container_extension even when info is empty array`() {
+        val moshi = Moshi.Builder()
+            .add(FlexIntAdapter)
+            .add(com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseAdapter)
+            .add(KotlinJsonAdapterFactory())
+            .build()
+        val adapter = moshi.adapter(com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseDto::class.java)
+
+        val full = adapter.fromJson(
+            """{"info":{"name":"Scrooge","tmdb_id":123},"movie_data":{"stream_id":99,"container_extension":"mkv"}}"""
+        )!!
+        assertEquals("Scrooge", full.info?.name)
+        assertEquals("mkv", full.containerExtension)
+
+        val arrayInfo = adapter.fromJson(
+            """{"info":[],"movie_data":{"stream_id":99,"container_extension":".mkv"}}"""
+        )!!
+        assertEquals(null, arrayInfo.info)
+        assertEquals("mkv", arrayInfo.containerExtension)
+    }
+
+    @Test
+    fun `resolveStreamUrl uses local matchIndex extension for movies without hitting get_vod_info`() = runTest {
+        val api = mockk<XtreamApi>()
+        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>()
+        coEvery {
+            matchIndex.item(acc.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, 99)
+        } returns com.nuvio.tv.core.iptv.match.IndexedItem(
+            sid = 99, name = "Scrooge UHD", year = 2026, tmdb = 123, ext = "mkv"
+        )
+
+        val url = clientWith(api, matchIndex).resolveStreamUrl(acc, "movie", 99, forceFresh = false)
+
+        assertEquals("http://host:8080/movie/u%20s+r/p@ss/99.mkv", url)
+        io.mockk.coVerify(exactly = 0) { api.getVodInfo(any()) }
+    }
+
+    @Test
+    fun `resolveStreamUrl falls back to get_vod_info container_extension on local index miss`() = runTest {
+        val api = mockk<XtreamApi>()
+        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>()
+        coEvery {
+            matchIndex.item(acc.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, 99)
+        } returns null
+        coEvery { api.getVodInfo(any()) } returns Response.success(
+            com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseDto(info = null, containerExtension = "mkv")
+        )
+
+        val url = clientWith(api, matchIndex).resolveStreamUrl(acc, "movie", 99, forceFresh = false)
+
+        assertEquals("http://host:8080/movie/u%20s+r/p@ss/99.mkv", url)
+        io.mockk.coVerify(exactly = 1) { api.getVodInfo(match { it.contains("action=get_vod_info") && it.contains("vod_id=99") }) }
+    }
+
+    @Test
+    fun `resolveStreamUrl forceFresh checks get_vod_info and preserves indexed extension when panel call fails`() = runTest {
+        val api = mockk<XtreamApi>()
+        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>()
+        coEvery {
+            matchIndex.item(acc.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, 99)
+        } returns com.nuvio.tv.core.iptv.match.IndexedItem(
+            sid = 99, name = "Scrooge UHD", year = 2026, tmdb = 123, ext = "mkv"
+        )
+        coEvery { api.getVodInfo(any()) } throws java.io.IOException("panel busy")
+
+        val url = clientWith(api, matchIndex).resolveStreamUrl(acc, "movie", 99, forceFresh = true)
+
+        assertEquals("http://host:8080/movie/u%20s+r/p@ss/99.mkv", url)
+        io.mockk.coVerify(exactly = 1) { api.getVodInfo(any()) }
+    }
+
+    @Test
+    fun `resolveStreamUrl defaults to mp4 when neither index nor get_vod_info reports an extension`() = runTest {
+        val api = mockk<XtreamApi>()
+        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>()
+        coEvery {
+            matchIndex.item(acc.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, 99)
+        } returns null
+        coEvery { api.getVodInfo(any()) } returns Response.success(
+            com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseDto(info = null, containerExtension = null)
+        )
+
+        val url = clientWith(api, matchIndex).resolveStreamUrl(acc, "movie", 99, forceFresh = false)
+
+        assertEquals("http://host:8080/movie/u%20s+r/p@ss/99.mp4", url)
+    }
+
+    @Test
+    fun `resolveStreamUrl keeps live streams as ts without querying index or get_vod_info`() = runTest {
+        val api = mockk<XtreamApi>()
+        val matchIndex = mockk<com.nuvio.tv.core.iptv.match.XtreamMatchIndex>()
+
+        val url = clientWith(api, matchIndex).resolveStreamUrl(acc, "live", 42, forceFresh = true)
+
+        assertEquals("http://host:8080/live/u%20s+r/p@ss/42.ts", url)
+        io.mockk.coVerify(exactly = 0) { matchIndex.item(any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { api.getVodInfo(any()) }
+    }
+
+    @Test
+    fun `vodMovies leaves streamUrl blank when container_extension is missing`() = runTest {
+        val api = mockk<XtreamApi>()
+        coEvery { api.getVodStreams(any()) } returns Response.success(
+            listOf(
+                com.nuvio.tv.data.remote.dto.XtreamVodStreamDto(
+                    num = 1, name = "Unknown Ext", streamId = 10, streamIcon = null,
+                    categoryId = "1", containerExtension = null, rating = null, added = null, tmdb = null
+                ),
+                com.nuvio.tv.data.remote.dto.XtreamVodStreamDto(
+                    num = 2, name = "Known Mkv", streamId = 11, streamIcon = null,
+                    categoryId = "1", containerExtension = "mkv", rating = null, added = null, tmdb = null
+                ),
+            )
+        )
+
+        val movies = clientWith(api).vodMovies(acc).getOrThrow()
+
+        assertEquals("", movies[0].streamUrl)
+        assertEquals(null, movies[0].containerExtension)
+        assertEquals("http://host:8080/movie/u%20s+r/p@ss/11.mkv", movies[1].streamUrl)
+        assertEquals("mkv", movies[1].containerExtension)
     }
 }

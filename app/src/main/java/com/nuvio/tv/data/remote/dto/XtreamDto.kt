@@ -146,7 +146,8 @@ data class XtreamSeriesDto(
 // action=get_vod_info&vod_id=X -> { info: {...}, movie_data: {...} }
 // Panels can return info as an object or an empty array; the response adapter tolerates both.
 data class XtreamVodInfoResponseDto(
-    val info: XtreamVodInfoDto?
+    val info: XtreamVodInfoDto?,
+    val containerExtension: String? = null
 )
 
 data class XtreamVodInfoDto(
@@ -173,7 +174,17 @@ object XtreamVodInfoResponseAdapter {
     @FromJson
     fun fromJson(reader: JsonReader): XtreamVodInfoResponseDto {
         val root = reader.readJsonValue() as? Map<*, *> ?: return XtreamVodInfoResponseDto(null)
-        val info = root["info"] as? Map<*, *> ?: return XtreamVodInfoResponseDto(null)
+        val movieData = root["movie_data"] as? Map<*, *>
+        val containerExtension = (movieData?.get("container_extension") as? String)
+            ?.trim()
+            ?.trimStart('.')
+            ?.takeIf {
+                it.isNotEmpty() &&
+                    !it.equals("null", ignoreCase = true) &&
+                    !it.contains('/') &&
+                    !it.contains('\\')
+            }
+        val info = root["info"] as? Map<*, *> ?: return XtreamVodInfoResponseDto(null, containerExtension)
         fun text(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
             (info[key] as? String ?: (info[key] as? Number)?.toString())
                 ?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
@@ -183,18 +194,21 @@ object XtreamVodInfoResponseAdapter {
             is List<*> -> value.filterIsInstance<String>().firstOrNull { it.isNotBlank() }
             else -> null
         }
-        return XtreamVodInfoResponseDto(XtreamVodInfoDto(
-            tmdbId = text("tmdb_id", "tmdb")?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
-            movieImage = text("movie_image"), coverBig = text("cover_big"),
-            releaseDate = text("releasedate", "releaseDate"),
-            releaseDateAlt = text("release_date"),
-            name = text("name"), plot = text("plot", "description"),
-            rating = text("rating"), cast = text("cast", "actors"),
-            director = text("director"), genre = text("genre"),
-            duration = text("duration"),
-            durationSeconds = text("duration_secs")?.toDoubleOrNull()?.toInt(),
-            backdrop = backdrop?.trim()?.takeIf { it.isNotEmpty() }
-        ))
+        return XtreamVodInfoResponseDto(
+            info = XtreamVodInfoDto(
+                tmdbId = text("tmdb_id", "tmdb")?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
+                movieImage = text("movie_image"), coverBig = text("cover_big"),
+                releaseDate = text("releasedate", "releaseDate"),
+                releaseDateAlt = text("release_date"),
+                name = text("name"), plot = text("plot", "description"),
+                rating = text("rating"), cast = text("cast", "actors"),
+                director = text("director"), genre = text("genre"),
+                duration = text("duration"),
+                durationSeconds = text("duration_secs")?.toDoubleOrNull()?.toInt(),
+                backdrop = backdrop?.trim()?.takeIf { it.isNotEmpty() }
+            ),
+            containerExtension = containerExtension
+        )
     }
 }
 

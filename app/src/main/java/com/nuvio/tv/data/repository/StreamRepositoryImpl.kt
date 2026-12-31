@@ -205,32 +205,40 @@ class StreamRepositoryImpl @Inject constructor(
         episode: Int?,
         addonName: String?,
         streamName: String?,
-        failedUrl: String
+        failedUrl: String,
+        deviceSourceRef: String?,
+        retryAfter458: Boolean,
     ): String? {
-        if (videoId.isBlank() || addonName.isNullOrBlank()) return null
-        if (xtreamRegistry.isXtreamId(videoId)) return null
-        // Matched-lane streams carry the account's display name as addonName — an unknown label
-        // means the failing stream isn't ours (addon/debrid), so bail before any network.
-        val candidates = xtreamAccountStore.accounts.first()
-            .filter { it.availableOnDevice && it.name == addonName }
+        if (videoId.isBlank() || xtreamRegistry.isXtreamId(videoId)) return null
+        val sourceRef = deviceSourceRef?.takeIf { it.isNotBlank() }
+        if (sourceRef == null && addonName.isNullOrBlank()) return null
+        val candidates = xtreamAccountStore.accounts.first().filter {
+            it.availableOnDevice && (if (sourceRef != null) it.id == sourceRef else it.name == addonName)
+        }
         if (candidates.isEmpty()) return null
         for (account in candidates) {
-            val streams = runCatching { xtreamStreamSource.streamsFor(account, type, videoId, season, episode) }
-                .onFailure { Log.w(TAG, "matched-iptv refresh: matcher threw for ${account.name}: ${it.message}") }
-                .getOrDefault(emptyList())
-            val fresh = streams.firstOrNull { it.name == streamName && !it.url.isNullOrBlank() && it.url != failedUrl }
-                ?: streams.firstOrNull { !it.url.isNullOrBlank() && it.url != failedUrl }
+            val allowSameUrl = retryAfter458 && account.isXtream()
+            val streams = runCatching {
+                xtreamStreamSource.streamsFor(
+                    account, type, videoId, season, episode, deferMovieLookup = allowSameUrl
+                )
+            }.onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "matched-iptv refresh: matcher failed for ${account.name}")
+            }.getOrDefault(emptyList())
+            // Never silently switch editions during a delayed retry.
+            val eligible = streams.filter { !it.url.isNullOrBlank() && (allowSameUrl || it.url != failedUrl) }
+            val fresh = eligible.firstOrNull { it.name == streamName }
+                ?: if (retryAfter458) null else eligible.firstOrNull()
             val freshUrl = fresh?.url
             if (freshUrl != null) {
-                // A matched Stalker candidate is DEFERRED ("stalker-deferred:…") — the listing
-                // never mints. The recovery swaps this URL straight into the engine, so the real
-                // link must be minted HERE, and minted fresh: a static-cmd verdict would rebuild
-                // the very URL that just died. Xtream URLs pass through unchanged.
                 val playable = runCatching {
-                    xtreamStreamSource.resolveDeferredUrl(freshUrl, candidates, forceFresh = true)
-                }.onFailure { Log.w(TAG, "matched-iptv refresh: deferred mint failed: ${it.message}") }
-                    .getOrNull()
-                if (!playable.isNullOrBlank() && playable != failedUrl) {
+                    xtreamStreamSource.resolveDeferredUrl(freshUrl, listOf(account), forceFresh = true)
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "matched-iptv refresh: link resolution failed")
+                }.getOrNull()
+                if (!playable.isNullOrBlank() && (allowSameUrl || playable != failedUrl)) {
                     com.nuvio.tv.core.iptv.IptvPanelHosts.note(playable)
                     return playable
                 }

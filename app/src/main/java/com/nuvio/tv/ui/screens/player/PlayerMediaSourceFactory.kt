@@ -43,7 +43,7 @@ import javax.net.ssl.X509TrustManager
 internal class PlayerMediaSourceFactory(private val context: Context) {
     private var customExtractorsFactory: ExtractorsFactory? = null
     private var customSubtitleParserFactory: SubtitleParser.Factory? = null
-    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy()
+    var iptvVod = false
 
     @Volatile private var currentVodCacheUrl: String? = null
     @Volatile private var currentVodCacheResolvedUrl: String? = null
@@ -127,6 +127,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 filename = filename,
                 responseHeaders = responseHeaders
             )
+        val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy(iptvVod)
         val isHls = resolvedMimeType == MimeTypes.APPLICATION_M3U8
         val isDash = resolvedMimeType == MimeTypes.APPLICATION_MPD
 
@@ -143,7 +144,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
 
         // 1. Chunk-session source: parallel connections (opt-in) OR upstream's single-connection
         // MP4 session mode. ParallelRangeDataSource needs a concrete OkHttpDataSource.Factory.
-        val mp4SessionMode = !useParallelConnections && !isHls && !isDash &&
+        val mp4SessionMode = !iptvVod && !useParallelConnections && !isHls && !isDash &&
             resolvedMimeType == MimeTypes.VIDEO_MP4
         val useChunkSessionSource = (useParallelConnections || mp4SessionMode) && !isHls && !isDash
         parallelStartupPrefetchUnlocked.set(!useChunkSessionSource)
@@ -712,7 +713,7 @@ private inline fun <reified T : Throwable> Throwable.findCause(): T? {
     return null
 }
 
-private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) {
+internal class PlayerLoadErrorHandlingPolicy(private val iptvVod: Boolean) : DefaultLoadErrorHandlingPolicy(6) {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         // A page or error doc instead of media (NotMediaGuardDataSource) answers the same way on every request: never re-asked.
         if (loadErrorInfo.exception.findCause<NotMediaResponseException>() != null) {
@@ -721,7 +722,7 @@ private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) 
         val httpException = loadErrorInfo.exception.findCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
         if (httpException != null) {
             val code = httpException.responseCode
-            if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410) {
+            if (isIptvVodRefusal(iptvVod, code) || code == 400 || code == 401 || code == 403 || code == 404 || code == 410) {
                 return androidx.media3.common.C.TIME_UNSET
             }
         }

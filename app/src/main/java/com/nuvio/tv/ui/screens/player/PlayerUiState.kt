@@ -193,6 +193,7 @@ data class PlayerUiState(
     val showAddonLogo: Boolean = true,
     val streamBadgePlacement: StreamBadgePlacement = StreamBadgePlacement.BOTTOM,
     val error: String? = null,
+    val iptvRetryPositionMs: Long? = null,
     /** A terminal live freeze surfaced this error — the recovery ladder exhausted every rung and any
      *  engine escape. Shows the Report Frozen action on the error overlay even when generic playback
      *  issue reporting is off, and routes that report to freeze-specific telemetry. */

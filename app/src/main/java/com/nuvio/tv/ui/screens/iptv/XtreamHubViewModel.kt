@@ -19,6 +19,7 @@ import com.nuvio.tv.core.iptv.XtreamAccount
 import com.nuvio.tv.core.iptv.XtreamCategory
 import com.nuvio.tv.core.iptv.XtreamItemRegistry
 import com.nuvio.tv.core.iptv.XtreamResolvedItem
+import com.nuvio.tv.core.iptv.buildKnownMovieStreamUrl
 import com.nuvio.tv.core.iptv.isM3UBacked
 import com.nuvio.tv.core.iptv.isM3UFile
 import com.nuvio.tv.core.iptv.isXtream
@@ -1202,7 +1203,7 @@ class XtreamHubViewModel @Inject constructor(
                             registry.register(
                                 XtreamResolvedItem(
                                     id = id, type = ContentType.MOVIE, name = r.name, poster = r.poster,
-                                    streamUrl = client.buildStreamUrl(acc, "movie", r.sid, r.ext ?: "mp4"),
+                                    streamUrl = client.buildKnownMovieStreamUrl(acc, r.sid, r.ext),
                                     accountId = acc.id, streamId = r.sid,
                                 )
                             )
@@ -2217,7 +2218,7 @@ class XtreamHubViewModel @Inject constructor(
                     registry.register(
                         XtreamResolvedItem(
                             id = id, type = ContentType.MOVIE, name = r.name, poster = r.poster,
-                            streamUrl = client.buildStreamUrl(acc, "movie", r.sid, r.ext ?: "mp4"),
+                            streamUrl = client.buildKnownMovieStreamUrl(acc, r.sid, r.ext),
                             accountId = acc.id, streamId = r.sid
                         )
                     )

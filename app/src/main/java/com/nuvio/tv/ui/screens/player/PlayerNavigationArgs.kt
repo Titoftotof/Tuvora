@@ -47,7 +47,9 @@ internal data class PlayerNavigationArgs(
     /** The replayed programme's bounds, for the seek ceiling. Null unless [isCatchUp]. */
     val catchUpStartMs: Long?,
     val catchUpEndMs: Long?,
-    val audioDelayMs: Int? = null
+    val audioDelayMs: Int? = null,
+    val deviceSourceKind: String? = null,
+    val deviceSourceRef: String? = null,
 ) {
     val torrentTrackers: List<String>
         get() {
@@ -109,7 +111,10 @@ internal data class PlayerNavigationArgs(
                 isCatchUp = savedStateHandle.get<String>("isCatchUp")?.toBooleanStrictOrNull() == true,
                 catchUpStartMs = savedStateHandle.get<String>("catchUpStartMs")?.toLongOrNull(),
                 catchUpEndMs = savedStateHandle.get<String>("catchUpEndMs")?.toLongOrNull(),
-                audioDelayMs = savedStateHandle.get<String>("audioDelayMs")?.toIntOrNull()
+                audioDelayMs = savedStateHandle.get<String>("audioDelayMs")?.toIntOrNull(),
+                // Navigation already decoded these values. A playlist reference may contain '+' or '%'.
+                deviceSourceKind = savedStateHandle.get<String>("deviceSourceKind")?.takeIf { it.isNotBlank() },
+                deviceSourceRef = savedStateHandle.get<String>("deviceSourceRef")?.takeIf { it.isNotBlank() },
             )
         }
     }

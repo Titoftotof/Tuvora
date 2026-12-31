@@ -219,7 +219,7 @@ class XtreamSearchIndex @Inject constructor(
                         matchIndex.searchByName(acc.id, MatchKind.MOVIE, q, scanLimit(acc, XtreamAccount.TYPE_MOVIES))) { it.categoryId },
                 ) { it.categoryId }.forEach { m ->
                     val id = XtreamItemRegistry.vodId(acc.id, m.sid)
-                    val streamUrl = xtreamClient.buildStreamUrl(acc, "movie", m.sid, m.ext ?: "mp4")
+                    val streamUrl = xtreamClient.buildKnownMovieStreamUrl(acc, m.sid, m.ext)
                     registry.register(
                         XtreamResolvedItem(
                             id = id, type = ContentType.MOVIE, name = m.name, poster = m.poster,

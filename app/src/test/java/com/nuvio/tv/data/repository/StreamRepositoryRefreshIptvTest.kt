@@ -198,9 +198,48 @@ class StreamRepositoryRefreshIptvTest {
         )
     }
 
-    private fun repositoryWith(source: com.nuvio.tv.core.iptv.match.XtreamStreamSource): StreamRepositoryImpl {
+    @Test
+    fun `458 reopens the same static Xtream URL on the selected account only`() = runTest {
+        val target = account.copy(id = "panel|user", sourceType = XtreamAccount.SOURCE_XTREAM)
+        val source = mockk<com.nuvio.tv.core.iptv.match.XtreamStreamSource>()
+        val deferred = "xtream-deferred:${target.id}|movie|42|Movie UHD"
+        val url = "https://panel/42.mkv"
+        coEvery { source.streamsFor(target, "movie", "tmdb:603", null, null, deferMovieLookup = true) } returns listOf(
+            matchedStream("Movie HD", "https://panel/other.mp4"),
+            matchedStream("Movie UHD", deferred),
+        )
+        coEvery { source.resolveDeferredUrl(deferred, listOf(target), forceFresh = true) } returns url
+        val repo = repositoryWith(source, listOf(account, target))
+        assertEquals(url, repo.refreshMatchedIptvStreamUrl(
+            "movie", "tmdb:603", null, null, account.name, "Movie UHD", url, target.id, retryAfter458 = true
+        ))
+        coVerify(exactly = 0) { source.streamsFor(account, any(), any(), any(), any(), any()) }
+        coVerify(exactly = 1) { source.resolveDeferredUrl(deferred, listOf(target), forceFresh = true) }
+    }
+
+    @Test
+    fun `458 never substitutes a different account or edition`() = runTest {
+        val source = mockk<com.nuvio.tv.core.iptv.match.XtreamStreamSource>()
+        val repo = repositoryWith(source)
+        coEvery { source.streamsFor(account, "movie", "tmdb:603", null, null) } returns listOf(
+            matchedStream("Movie HD", "https://panel/another.ts")
+        )
+        for (ref in listOf("missing", account.id)) {
+            assertNull(repo.refreshMatchedIptvStreamUrl(
+                "movie", "tmdb:603", null, null, account.name, "Movie UHD", "https://panel/42.ts",
+                ref, retryAfter458 = true
+            ))
+        }
+        coVerify(exactly = 1) { source.streamsFor(account, any(), any(), any(), any()) }
+        coVerify(exactly = 0) { source.resolveDeferredUrl(any(), any(), any()) }
+    }
+
+    private fun repositoryWith(
+        source: com.nuvio.tv.core.iptv.match.XtreamStreamSource,
+        playlists: List<XtreamAccount> = listOf(account),
+    ): StreamRepositoryImpl {
         val factory = mockk<IptvClientFactory> { every { clientFor(account) } returns client }
-        val accountStore = mockk<XtreamAccountStore> { every { accounts } returns flowOf(listOf(account)) }
+        val accountStore = mockk<XtreamAccountStore> { every { accounts } returns flowOf(playlists) }
         return StreamRepositoryImpl(
             context = mockk(relaxed = true),
             api = mockk(relaxed = true),

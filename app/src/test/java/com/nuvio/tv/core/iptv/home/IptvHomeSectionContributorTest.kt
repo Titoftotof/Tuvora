@@ -181,4 +181,26 @@ class IptvHomeSectionContributorTest {
 
         io.mockk.coVerify(exactly = 0) { xtreamClient.vodMovies(any(), any()) }
     }
+
+    @Test fun `indexed xtream movies with unknown ext leave streamUrl blank for play-time resolution`() = runTest {
+        val realRegistry = XtreamItemRegistry()
+        val localContributor = IptvHomeSectionContributor(categories, accounts, db, profile, factory, index, realRegistry)
+        val xtream = XtreamAccount("p3", "Panel", "http://panel.test", "u", "p", sourceType = XtreamAccount.SOURCE_XTREAM)
+        val sel = selection(xtream, IptvHomeContentType.MOVIES)
+        val xtreamClient = mockk<com.nuvio.tv.core.iptv.XtreamClient>()
+        every { factory.clientFor(xtream) } returns xtreamClient
+        every { xtreamClient.buildStreamUrl(xtream, "movie", 2, "mkv") } returns "http://panel.test/movie/u/p/2.mkv"
+        coEvery { categories.getSelectionsForProfile(1) } returns listOf(sel)
+        coEvery { accounts.accountsForProfile(1) } returns listOf(xtream)
+        coEvery { index.builtAt(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE) } returns 1_000L
+        coEvery { index.itemsFor(xtream.id, com.nuvio.tv.core.iptv.match.MatchKind.MOVIE, "category", 0, 21) } returns listOf(
+            com.nuvio.tv.core.iptv.match.IndexedItem(sid = 1, name = "Unknown Ext", year = 2026, tmdb = null, ext = null),
+            com.nuvio.tv.core.iptv.match.IndexedItem(sid = 2, name = "Known Mkv", year = 2026, tmdb = null, ext = "mkv"),
+        )
+
+        localContributor.sections(false)
+
+        assertEquals("", realRegistry.get(XtreamItemRegistry.vodId(xtream.id, 1))?.streamUrl)
+        assertEquals("http://panel.test/movie/u/p/2.mkv", realRegistry.get(XtreamItemRegistry.vodId(xtream.id, 2))?.streamUrl)
+    }
 }

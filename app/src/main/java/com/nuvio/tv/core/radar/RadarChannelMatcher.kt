@@ -10,6 +10,7 @@ import com.nuvio.tv.core.iptv.XtreamItemRegistry
 import com.nuvio.tv.core.iptv.XtreamKind
 import com.nuvio.tv.core.iptv.XtreamProgram
 import com.nuvio.tv.core.iptv.XtreamResolvedItem
+import com.nuvio.tv.core.iptv.buildKnownMovieStreamUrl
 import com.nuvio.tv.core.iptv.isXtream
 import com.nuvio.tv.core.iptv.overlay.IptvHiddenItemsPolicy
 import com.nuvio.tv.core.iptv.overlay.IptvOverlayRepository
@@ -430,7 +431,7 @@ class RadarChannelMatcher @Inject constructor(
                     registry.register(
                         XtreamResolvedItem(
                             id = contentId, type = ContentType.MOVIE, name = item.name, poster = item.poster,
-                            streamUrl = xtreamClient.buildStreamUrl(account, "movie", item.sid, item.ext ?: "mp4"),
+                            streamUrl = xtreamClient.buildKnownMovieStreamUrl(account, item.sid, item.ext),
                             accountId = account.id, streamId = item.sid,
                         )
                     )

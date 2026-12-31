@@ -733,7 +733,9 @@ private fun PlaybackNavHost(
                                 fileIdx = playbackInfo.fileIdx,
                                 sources = playbackInfo.sources,
                                 contentLanguage = playbackInfo.contentLanguage,
-                                audioDelayMs = playbackInfo.audioDelayMs
+                                audioDelayMs = playbackInfo.audioDelayMs,
+                                deviceSourceKind = playbackInfo.deviceSourceKind,
+                                deviceSourceRef = playbackInfo.deviceSourceRef,
                             )
                         )
                     }
@@ -774,7 +776,9 @@ private fun PlaybackNavHost(
                                 fileIdx = playbackInfo.fileIdx,
                                 sources = playbackInfo.sources,
                                 contentLanguage = playbackInfo.contentLanguage,
-                                audioDelayMs = playbackInfo.audioDelayMs
+                                audioDelayMs = playbackInfo.audioDelayMs,
+                                deviceSourceKind = playbackInfo.deviceSourceKind,
+                                deviceSourceRef = playbackInfo.deviceSourceRef,
                             )
                         ) {
                             popUpTo(Screen.Stream.route) { inclusive = true }
@@ -963,6 +967,16 @@ private fun PlaybackNavHost(
                     defaultValue = null
                 },
                 navArgument("profileId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("deviceSourceKind") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("deviceSourceRef") {
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null

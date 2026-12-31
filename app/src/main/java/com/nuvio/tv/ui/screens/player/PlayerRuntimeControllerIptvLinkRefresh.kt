@@ -5,6 +5,10 @@ import android.util.Log
 import androidx.media3.common.PlaybackException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
+import com.nuvio.tv.R
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
@@ -32,7 +36,35 @@ internal fun isIptvRefreshableHttpStatus(code: Int): Boolean =
 internal fun PlayerRuntimeController.refreshableIptvVideoId(): String? =
     livePlayback.classifier.refreshableIptvId(listOf(currentVideoId, contentId))
 
-/** ExoPlayer entry: refresh only for token-shaped HTTP failures (see [isIptvRefreshableHttpStatus]). */
+internal fun PlayerRuntimeController.handleIptvVodRefusal(status: Int?): Boolean {
+    if (!isIptvVodRefusal(isIptvVodPlayback(), status)) return false
+    val message = context.getString(R.string.player_iptv_vod_refused)
+    val position = pendingPreviewSeekPosition ?: PlaybackStartPositionPolicy.targetAfterSourceSwap(
+        isLive = false,
+        firstFrameShown = hasRenderedFirstFrame,
+        currentPositionMs = currentPlaybackPositionMs(),
+        requestedStartMs = requestedStartPositionMs,
+    )
+    iptvSeek.cancel()
+    pendingPreviewSeekPosition = null
+    requestedStartPositionMs = position
+    _uiState.update { it.copy(pendingSeekPosition = position) }
+    if (attemptIptvLinkRefresh(message, refusedPositionMs = position)) return true
+
+    cancelNextEpisodeAutoPlayOnFatalError()
+    _uiState.update {
+        it.copy(
+            error = message,
+            iptvRetryPositionMs = position,
+            isBuffering = false,
+            showLoadingOverlay = false,
+            showPauseOverlay = false
+        )
+    }
+    return true
+}
+
+/** ExoPlayer entry for token-shaped HTTP failures. */
 internal fun PlayerRuntimeController.attemptIptvLinkRefresh(
     error: PlaybackException,
     detailedError: String
@@ -51,16 +83,17 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(
  * when this playback isn't IPTV content or the one shot is already spent — callers then fall
  * through to the normal fatal-error path.
  */
-internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: String): Boolean {
+internal fun PlayerRuntimeController.attemptIptvLinkRefresh(
+    detailedError: String,
+    refusedPositionMs: Long? = null,
+): Boolean {
     val refreshId = refreshableIptvVideoId()
-    // An own source's item (a media server's): it re-issues its own link, no IPTV account involved.
-    val ownId = ownSourceVideoId()
-    // TMDB-matched lane: the content id is a tmdb/imdb id, but the failing stream may still be an
-    // iptv one — matched-lane streams carry the ACCOUNT NAME as addonName, which the repository
-    // uses to decide (cheaply, no network for foreign labels) whether a re-match can mint a fresh
-    // link. Without at least an addon label there is nothing to re-match against.
+    // A matched IPTV stream keeps its TMDB/IMDb content ID. Pin the refresh to the
+    // selected account even if another playlist has the same display name.
+    val iptvRef = currentDeviceSourceRef?.takeIf { currentDeviceSourceKind == "iptv" }
+    val ownId = if (currentDeviceSourceKind == "iptv") null else ownSourceVideoId()
     val matchedLane = refreshId == null && ownId == null
-    if (matchedLane && currentAddonName.isNullOrBlank()) return false
+    if (matchedLane && iptvRef.isNullOrBlank() && currentAddonName.isNullOrBlank()) return false
     if (hasAttemptedIptvLinkRefresh) return false
     hasAttemptedIptvLinkRefresh = true
 
@@ -73,7 +106,7 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: Strin
     val paused = userPausedManually
     // Engine-aware: mpv VOD keeps its position too, live always rejoins the live edge. Before the
     // first frame the player reads 0, so the request's resume target wins (B59).
-    val savedPosition = PlaybackStartPositionPolicy.targetAfterSourceSwap(
+    val savedPosition = refusedPositionMs ?: PlaybackStartPositionPolicy.targetAfterSourceSwap(
         isLive = isLive,
         firstFrameShown = hasRenderedFirstFrame,
         currentPositionMs = currentPlaybackPositionMs(),
@@ -92,7 +125,7 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: Strin
         matchedEpisode = currentEpisode
     } else {
         matchedType = contentType ?: "movie"
-        matchedVideoId = contentId
+        matchedVideoId = currentVideoId ?: contentId
         matchedSeason = null
         matchedEpisode = null
     }
@@ -110,6 +143,13 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: Strin
     errorRetryJob?.cancel()
     errorRetryJob = scope.launch {
         showRecoveryOverlay()
+        if (refusedPositionMs != null) {
+            // Leave the Media3 error callback before detaching the failed source.
+            yield()
+            _exoPlayer?.stop()
+            _exoPlayer?.clearMediaItems()
+            delay(3_000L)
+        }
         val freshUrl = runCatching {
             if (ownId != null) {
                 // forceMint: the link that just failed was a direct play (or a session the server dropped): ask for the transcode.
@@ -126,13 +166,17 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: Strin
                     episode = matchedEpisode,
                     addonName = currentAddonName,
                     streamName = _uiState.value.currentStreamName ?: navigationArgs.streamName,
-                    failedUrl = currentStreamUrl
+                    failedUrl = currentStreamUrl,
+                    deviceSourceRef = iptvRef,
+                    retryAfter458 = refusedPositionMs != null,
                 )
             }
         }
             .onFailure { Log.w(PlayerRuntimeController.TAG, "IPTV_LINK_REFRESH: resolve threw: ${LogRedaction.text(it.message)}") }
             .getOrNull()
+        ensureActive()
         if (freshUrl.isNullOrBlank()) {
+            cancelNextEpisodeAutoPlayOnFatalError()
             Log.w(
                 PlayerRuntimeController.TAG,
                 "IPTV_LINK_REFRESH: no fresh link for ${refreshId ?: "matched:$matchedVideoId"} — surfacing the original error"
@@ -140,6 +184,7 @@ internal fun PlayerRuntimeController.attemptIptvLinkRefresh(detailedError: Strin
             _uiState.update {
                 it.copy(
                     error = detailedError,
+                    iptvRetryPositionMs = refusedPositionMs,
                     isBuffering = false,
                     showLoadingOverlay = false,
                     showPauseOverlay = false

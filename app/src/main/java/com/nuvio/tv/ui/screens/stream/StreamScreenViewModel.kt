@@ -1578,7 +1578,9 @@ class StreamScreenViewModel @Inject constructor(
             fileIdx = stream.getEffectiveFileIdx(),
             sources = stream.sources,
             contentLanguage = contentLanguage,
-            audioDelayMs = stream.behaviorHints?.audioDelayMs
+            audioDelayMs = stream.behaviorHints?.audioDelayMs,
+            deviceSourceKind = stream.deviceSourceKind,
+            deviceSourceRef = stream.deviceSourceRef.takeIf { stream.deviceSourceKind == "iptv" }
         )
 
         val url = playbackInfo.url
@@ -2107,7 +2109,9 @@ data class StreamPlaybackInfo(
     val sources: List<String>? = null,
     val contentLanguage: String? = null,
     val audioDelayMs: Int? = null,
-    val isServerStream: Boolean = false
+    val isServerStream: Boolean = false,
+    val deviceSourceKind: String? = null,
+    val deviceSourceRef: String? = null,
 )
 
 private fun Stream.isReadyForDebridPreparation(): Boolean =

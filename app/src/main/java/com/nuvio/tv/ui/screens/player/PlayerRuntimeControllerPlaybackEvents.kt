@@ -1056,6 +1056,30 @@ internal fun PlayerRuntimeController.logScrobbleDiagnostic(
     )
 }
 
+private fun PlayerRuntimeController.commitPreviewSeek() {
+    // Clamped again on commit: the pending position can have been set before the guard
+    // moved (the live edge advances while the viewer holds the button down).
+    val requested = pendingPreviewSeekPosition?.let { clampCatchUpSeekMs(it) }
+    if (requested != null) {
+        val target = if (isPartyControlLocked) ownSeekTarget(requested) else requested
+        if (target == null) {
+            pendingPreviewSeekPosition = null
+            updatePlaybackTimeline(currentPosition = currentPlaybackPositionMs() ?: 0L)
+            return
+        }
+        seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
+        updatePlaybackTimeline(currentPosition = target)
+        pendingPreviewSeekPosition = null
+        scheduleProgressSyncAfterSeek()
+        publishPartyPlayback(positionMs = target)
+        if (_uiState.value.showControls) {
+            showControlsTemporarily()
+        } else {
+            showSeekOverlayTemporarily()
+        }
+    }
+}
+
 internal fun PlayerRuntimeController.scheduleProgressSyncAfterSeek() {
     seekProgressSyncJob?.cancel()
     seekProgressSyncJob = scope.launch {
@@ -1266,6 +1290,11 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             onEvent(PlayerEvent.OnSeekBy(deltaMs = -PlayerScrubRates.STEP_SHORT_MS))
         }
         is PlayerEvent.OnSeekBy -> {
+            if (isIptvVodPlayback() && !isPartyControlLocked) {
+                onEvent(PlayerEvent.OnPreviewSeekBy(event.deltaMs))
+                onEvent(PlayerEvent.OnCommitPreviewSeek)
+                return
+            }
             pendingPreviewSeekPosition = null
             val current = currentPlaybackPositionMs() ?: 0L
             val maxDuration = catchUpSeekCeilingMs()
@@ -1291,6 +1320,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             }
         }
         is PlayerEvent.OnPreviewSeekBy -> {
+            iptvSeek.cancel()
             val maxDuration = catchUpSeekCeilingMs()
                 ?: currentPlaybackDurationMs().takeIf { it >= 0 }
                 ?: Long.MAX_VALUE
@@ -1307,29 +1337,14 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             }
         }
         PlayerEvent.OnCommitPreviewSeek -> {
-            // Clamped again on commit: the pending position can have been set before the guard
-            // moved (the live edge advances while the viewer holds the button down).
-            val requested = pendingPreviewSeekPosition?.let { clampCatchUpSeekMs(it) }
-            if (requested != null) {
-                val target = if (isPartyControlLocked) ownSeekTarget(requested) else requested
-                if (target == null) {
-                    pendingPreviewSeekPosition = null
-                    updatePlaybackTimeline(currentPosition = currentPlaybackPositionMs() ?: 0L)
-                    return
-                }
-                seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
-                updatePlaybackTimeline(currentPosition = target)
-                pendingPreviewSeekPosition = null
-                scheduleProgressSyncAfterSeek()
-                publishPartyPlayback(positionMs = target)
-                if (_uiState.value.showControls) {
-                    showControlsTemporarily()
-                } else {
-                    showSeekOverlayTemporarily()
-                }
+            if (pendingPreviewSeekPosition != null && isIptvVodPlayback() && !isPartyControlLocked) {
+                iptvSeek.schedule(scope) { commitPreviewSeek() }
+            } else {
+                commitPreviewSeek()
             }
         }
         is PlayerEvent.OnSeekTo -> {
+            iptvSeek.cancel()
             pendingPreviewSeekPosition = null
             val requested = clampCatchUpSeekMs(event.position)
             val position = if (isPartyControlLocked) ownSeekTarget(requested) ?: return else requested
@@ -1698,6 +1713,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             scheduleHideControls()
         }
         PlayerEvent.OnRetry -> {
+            val retryPosition = _uiState.value.iptvRetryPositionMs
             hasRenderedFirstFrame = false
             hasRetriedCurrentStreamAfter416 = false
             playbackIssueReportRequestVersion.incrementAndGet()
@@ -1708,6 +1724,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             _uiState.update { state ->
                 state.copy(
                     error = null,
+                    iptvRetryPositionMs = null,
                     liveFreezeGaveUp = false,
                     freezeReported = false,
                     playbackIssueReportStatus = PlaybackIssueReportStatus.Idle,
@@ -1741,7 +1758,11 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
                     loadSavedProgress = true
                 )
             } else {
-                releasePlayer()
+                releasePlayer(flushPlaybackState = retryPosition == null)
+                if (retryPosition != null) {
+                    requestedStartPositionMs = retryPosition
+                    _uiState.update { it.copy(pendingSeekPosition = retryPosition) }
+                }
                 initializePlayer(currentStreamUrl, currentHeaders)
             }
         }

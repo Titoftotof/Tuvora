@@ -11,6 +11,7 @@ import com.nuvio.tv.core.iptv.IptvClientFactory
 import com.nuvio.tv.core.iptv.XtreamAccount
 import com.nuvio.tv.core.iptv.XtreamClient
 import com.nuvio.tv.core.iptv.XtreamItemRegistry
+import com.nuvio.tv.core.iptv.buildKnownMovieStreamUrl
 import com.nuvio.tv.core.iptv.XtreamKind
 import com.nuvio.tv.core.iptv.XtreamResolvedItem
 import com.nuvio.tv.core.iptv.content.IptvContentDb
@@ -243,7 +244,7 @@ class IptvHomeSectionContributor @Inject constructor(
             account.isXtream() && matchIndex.builtAt(account.id, kind) != null ->
                 matchIndex.itemsFor(account.id, kind, categoryId, offset, limit + 1).map {
                     item(it.sid, it.name, it.poster,
-                        if (series) "" else (client as XtreamClient).buildStreamUrl(account, "movie", it.sid, it.ext ?: "mp4"),
+                        if (series) "" else (client as XtreamClient).buildKnownMovieStreamUrl(account, it.sid, it.ext),
                         rating = it.rating?.toString(), year = it.year?.toString(), tmdbId = it.tmdb)
                 }
             account.isM3UBacked() && series ->

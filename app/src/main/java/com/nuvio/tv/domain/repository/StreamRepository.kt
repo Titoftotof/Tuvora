@@ -69,18 +69,8 @@ interface StreamRepository {
     suspend fun refreshIptvStreamUrl(videoId: String, forceFresh: Boolean = false): String?
 
     /**
-     * Same recovery for a TMDB-MATCHED iptv stream — [videoId] is a tmdb/imdb id here, so
-     * [refreshIptvStreamUrl] can't help. Matched-lane streams are labeled with the owning
-     * account's display name ([addonName]); this re-runs the xtream/stalker matcher for that
-     * account and returns the rebuilt stream's fresh URL, preferring the edition whose label
-     * equals [streamName]. Null when the label doesn't belong to an iptv account, the matcher
-     * finds nothing, or the "fresh" URL is identical to [failedUrl] (stable Xtream URLs — a 401
-     * there is an account/provider problem no new link can fix).
-     */
-    /**
-     * Mints the real play link for a matched Stalker source that was listed without one (see
-     * XtreamStreamSource's deferred scheme). Returns [url] unchanged when it isn't deferred, or
-     * null when the portal won't issue a link.
+     * Resolve a deferred IPTV source only once the viewer has selected it.
+     * Returns [url] unchanged for a direct link, or null if resolution failed.
      */
     suspend fun mintDeferredIptvUrl(url: String): String?
 
@@ -90,6 +80,11 @@ interface StreamRepository {
      */
     fun isDeferredIptvUrl(url: String?): Boolean
 
+    /**
+     * Refresh a TMDB/IMDb match on its original playlist, using the display name only for
+     * older launches without a source reference. Only a delayed HTTP 458 retry may reopen
+     * the same static Xtream URL.
+     */
     suspend fun refreshMatchedIptvStreamUrl(
         type: String,
         videoId: String,
@@ -97,7 +92,9 @@ interface StreamRepository {
         episode: Int?,
         addonName: String?,
         streamName: String?,
-        failedUrl: String
+        failedUrl: String,
+        deviceSourceRef: String? = null,
+        retryAfter458: Boolean = false,
     ): String?
 
     /**

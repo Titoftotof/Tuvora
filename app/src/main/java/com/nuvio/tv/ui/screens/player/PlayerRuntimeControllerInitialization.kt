@@ -178,6 +178,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             playbackAnalyticsDiagnostics.reset()
             _uiState.update {
                 it.copy(
+                    iptvRetryPositionMs = null,
                     playbackIssueReportStatus = PlaybackIssueReportStatus.Idle,
                     playbackIssueReportId = null,
                     playbackIssueReportError = null
@@ -633,7 +634,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                 mediaSourceFactory.vodCacheEnabled = false
             }
 
-            if (playerSettings.parallelNetworkEnabled && !isTorrentStream) {
+            mediaSourceFactory.iptvVod = isIptvVodPlayback()
+            if (playerSettings.parallelNetworkEnabled && !isTorrentStream && !mediaSourceFactory.iptvVod) {
                 mediaSourceFactory.useParallelConnections = playerSettings.useParallelConnections
                 mediaSourceFactory.parallelConnectionCount = playerSettings.parallelConnectionCount
                 mediaSourceFactory.parallelChunkSizeKb = playerSettings.parallelChunkSizeKb
@@ -1422,6 +1424,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                             }
                             return
                         }
+
+                        if (handleIptvVodRefusal(error.findInvalidResponseCodeException()?.responseCode)) return
 
                         // Catch-up: a panel that does not speak this timeshift URL shape answers
                         // 404/timeout, which every ladder below would read as a broken stream.

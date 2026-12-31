@@ -2,13 +2,18 @@ package com.nuvio.tv.core.iptv
 
 import com.nuvio.tv.core.iptv.dns.PlaylistDns
 import com.nuvio.tv.core.iptv.match.IndexedItem
+import com.nuvio.tv.core.iptv.match.MatchKind
 import com.nuvio.tv.core.iptv.match.XtreamCatalogIndexParser
+import com.nuvio.tv.core.iptv.match.XtreamMatchIndex
 import com.nuvio.tv.data.remote.api.XtreamApi
 import com.nuvio.tv.data.remote.dto.XtreamEpgEntryDto
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.seconds
 import okhttp3.Request
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.withLock
@@ -336,7 +341,7 @@ data class XtreamVodSignal(val tmdbId: Int?, val year: Int?)
  * 302s the .ts requests away.
  */
 @Singleton
-class XtreamClient @Inject constructor(
+class XtreamClient internal constructor(
     /** System-DNS API (shared client) — the fast path when a playlist uses no DoH. */
     private val api: XtreamApi,
     /**
@@ -349,7 +354,27 @@ class XtreamClient @Inject constructor(
     private val playlistDns: PlaylistDns,
     /** Step 0.3: walks the playlist's backup servers for fail-over-able calls; knows the ACTIVE one. */
     private val failover: PlaylistServerFailover,
+    private val movieExtensionLookup: suspend (accountId: String, streamId: Int) -> String? = { _, _ -> null },
 ) : IptvClient {
+
+    @Inject
+    constructor(
+        api: XtreamApi,
+        @Named("addonPermissive") baseClient: OkHttpClient,
+        moshi: Moshi,
+        playlistDns: PlaylistDns,
+        failover: PlaylistServerFailover,
+        matchIndex: XtreamMatchIndex,
+    ) : this(
+        api = api,
+        baseClient = baseClient,
+        moshi = moshi,
+        playlistDns = playlistDns,
+        failover = failover,
+        movieExtensionLookup = { accountId, streamId ->
+            matchIndex.item(accountId, MatchKind.MOVIE, streamId)?.ext
+        },
+    )
 
     /** Per-provider [XtreamApi] cache. Built lazily off a DoH-derived client that shares [baseClient]'s pool. */
     private val apiByProvider = ConcurrentHashMap<String, XtreamApi>()
@@ -504,15 +529,18 @@ class XtreamClient @Inject constructor(
         panel(acc, { api, a -> api.getVodStreams(playerApi(a, "get_vod_streams", categoryId)) }) { a, body -> body.mapNotNull { dto ->
             val id = dto.streamId ?: return@mapNotNull null
             val title = dto.name.orEmpty()
+            val ext = normalizeContainerExtension(dto.containerExtension)
             XtreamMovie(
                 streamId = id,
                 name = title,
                 poster = dto.streamIcon?.takeIf { it.isNotBlank() },
                 categoryId = dto.categoryId,
                 rating = dto.rating,
-                streamUrl = streamUrl(a, "movie", id, dto.containerExtension?.takeIf { it.isNotBlank() } ?: "mp4"),
+                // Keep streamUrl blank when the bulk list omits container_extension so play time
+                // resolves the real extension via resolveStreamUrl instead of locking in ".mp4".
+                streamUrl = ext?.let { streamUrl(a, "movie", id, it) }.orEmpty(),
                 tmdb = dto.tmdb?.takeIf { it > 0 },
-                containerExtension = dto.containerExtension?.takeIf { it.isNotBlank() },
+                containerExtension = ext,
                 addedAt = dto.added?.trim()?.toLongOrNull()?.takeIf { it > 0L },
                 year = com.nuvio.tv.core.iptv.match.TitleNormalizer.yearOf(title),
             )
@@ -673,6 +701,11 @@ class XtreamClient @Inject constructor(
         vodInfo(acc, vodId).info
     }
 
+    /** Container extension reported by `get_vod_info` (`movie_data.container_extension`), if any. */
+    suspend fun vodContainerExtension(acc: XtreamAccount, vodId: Int): Result<String?> = call {
+        normalizeContainerExtension(vodInfo(acc, vodId).containerExtension)
+    }
+
     /** Fetches a VOD item's TMDB id (for native art/metadata enrichment). null if the panel doesn't provide one. */
     suspend fun vodTmdbId(acc: XtreamAccount, vodId: Int): Result<Int?> = call {
         vodInfo(acc, vodId).info?.tmdbId?.takeIf { it > 0 }
@@ -812,17 +845,53 @@ class XtreamClient @Inject constructor(
     /**
      * Public stream-URL builder for rebuilding an item from a parsed content id on a
      * registry cache miss (deep link / saved library item). `kind` is "movie" or "live";
-     * VOD container extension isn't known here, so it falls back to "mp4" like [vodMovies].
+     * VOD container extension falls back to "mp4" when none is known.
      */
     fun buildStreamUrl(acc: XtreamAccount, kind: String, id: Int, ext: String = "mp4"): String =
         // Built on the playlist's ACTIVE server (Step 0.3) and never failing over itself: a playback
         // failure says nothing about which server should serve the catalog.
-        streamUrl(failover.activeAccount(acc), kind, id, if (kind == "live") "ts" else ext)
+        streamUrl(
+            failover.activeAccount(acc),
+            kind,
+            id,
+            if (kind == "live") "ts" else normalizeContainerExtension(ext) ?: "mp4"
+        )
 
-    /** [IptvClient] stream-URL resolution — Xtream derives it by formula (always succeeds;
-     *  [forceFresh] is meaningless for a stable formula URL). */
-    override suspend fun resolveStreamUrl(acc: XtreamAccount, kind: String, streamId: Int, forceFresh: Boolean): String =
-        buildStreamUrl(acc, kind, streamId)
+    /**
+     * [IptvClient] stream-URL resolution — Xtream derives it by formula, but VOD files need their
+     * real container extension (e.g. `mkv` vs `mp4`) instead of blindly defaulting to `mp4` on cold
+     * Continue Watching launches or mid-playback link refreshes. Reads the local [XtreamMatchIndex]
+     * first (zero network) and falls back to `get_vod_info` (`movie_data.container_extension`),
+     * flipping the order when [forceFresh] is true after a playback refusal/error.
+     */
+    override suspend fun resolveStreamUrl(acc: XtreamAccount, kind: String, streamId: Int, forceFresh: Boolean): String {
+        val ext = if (kind == "movie") resolveMovieExtension(acc, streamId, forceFresh) else "ts"
+        return buildStreamUrl(acc, kind, streamId, ext)
+    }
+
+    private suspend fun resolveMovieExtension(acc: XtreamAccount, streamId: Int, forceFresh: Boolean): String {
+        suspend fun indexedExt(): String? = try {
+            normalizeContainerExtension(movieExtensionLookup(acc.id, streamId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+        if (!forceFresh) {
+            indexedExt()?.let { return it }
+        }
+
+        val remote = withTimeoutOrNull(VOD_EXT_LOOKUP_TIMEOUT) {
+            vodContainerExtension(acc, streamId).getOrNull()
+        }
+        if (remote != null) return remote
+
+        if (forceFresh) {
+            indexedExt()?.let { return it }
+        }
+        return "mp4"
+    }
 
     /**
      * Catch-up (tv_archive) replay URL — XUI's standard timeshift path form.
@@ -897,6 +966,28 @@ internal const val STALE_FALLBACK_HEADER = "X-Tuvora-Stale-Fallback"
 
 /** A login body is a few hundred bytes; anything past this is not one (and is never buffered whole). */
 private const val PROBE_MAX_BYTES = 64L * 1024
+
+/** Cap for the `get_vod_info` container-extension lookup when a cold VOD id isn't in the local index. */
+private val VOD_EXT_LOOKUP_TIMEOUT = 4.seconds
+
+internal fun normalizeContainerExtension(raw: String?): String? =
+    raw?.trim()
+        ?.trimStart('.')
+        ?.takeIf {
+            it.isNotEmpty() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.contains('/') &&
+                !it.contains('\\')
+        }
+
+/**
+ * Builds a VOD stream URL only when the catalog entry actually reported a container extension.
+ * Returns `""` when [ext] is absent/blank so [com.nuvio.tv.data.repository.StreamRepositoryImpl]
+ * resolves the real extension at play time via [XtreamClient.resolveStreamUrl] instead of locking
+ * in a guessed `.mp4` in [XtreamItemRegistry].
+ */
+fun XtreamClient.buildKnownMovieStreamUrl(acc: XtreamAccount, id: Int, ext: String?): String =
+    normalizeContainerExtension(ext)?.let { buildStreamUrl(acc, "movie", id, it) }.orEmpty()
 
 internal fun XtreamEpgEntryDto.toProgram(offsetMs: Long = 0L): XtreamProgram = XtreamProgram(
     title = decodeXtreamBase64(title),

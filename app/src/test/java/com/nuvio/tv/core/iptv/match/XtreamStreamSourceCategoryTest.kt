@@ -107,4 +107,82 @@ class XtreamStreamSourceCategoryTest {
         assertEquals("one Stalker source", 1, streams.size)
         assertTrue("it is the allowed edition", streams.single().url!!.contains("|movie|11|"))
     }
+
+    @Test
+    fun `four Xtream movie editions with unknown ext make zero get_vod_info calls on listing and one on selection`() = runTest {
+        val acc = account()
+        stubTmdb("movie", "Scrooge", 2026)
+        val editions = listOf(
+            IndexedItem(sid = 101, name = "Scrooge 4K HDR", year = 2026, tmdb = 603, ext = null, categoryId = "10"),
+            IndexedItem(sid = 102, name = "Scrooge 4K DV", year = 2026, tmdb = 603, ext = null, categoryId = "10"),
+            IndexedItem(sid = 103, name = "Scrooge Full HD", year = 2026, tmdb = 603, ext = null, categoryId = "10"),
+            IndexedItem(sid = 104, name = "Scrooge HD", year = 2026, tmdb = 603, ext = null, categoryId = "10"),
+        )
+        coEvery { resolver.resolve(acc, MatchKind.MOVIE, 603, any()) } returns XtreamMatch(editions.first(), "tmdb")
+        coEvery { index.byTmdb(acc.id, MatchKind.MOVIE, 603) } returns editions
+        coEvery { index.item(acc.id, MatchKind.MOVIE, any()) } returns null
+
+        val api = mockk<com.nuvio.tv.data.remote.api.XtreamApi>()
+        coEvery { api.getVodInfo(any()) } returns retrofit2.Response.success(
+            com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseDto(info = null, containerExtension = "mkv")
+        )
+        val moshi = com.squareup.moshi.Moshi.Builder()
+            .add(com.nuvio.tv.data.remote.dto.FlexIntAdapter)
+            .add(com.nuvio.tv.data.remote.dto.XtreamVodInfoResponseAdapter)
+            .add(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
+            .build()
+        val realClient = XtreamClient(
+            api,
+            okhttp3.OkHttpClient(),
+            moshi,
+            com.nuvio.tv.core.iptv.dns.PlaylistDns(),
+            com.nuvio.tv.core.iptv.PlaylistServerFailover.detached(),
+            index,
+        )
+        val realSource = XtreamStreamSource(realClient, stalker, resolver, index, tmdb)
+
+        val streams = realSource.streamsFor(acc, "movie", "tt1", null, null)
+
+        assertEquals(4, streams.size)
+        assertTrue(streams.all { XtreamStreamSource.isDeferred(it.url) })
+        coVerify(exactly = 0) { api.getVodInfo(any()) }
+
+        // Selecting one edition triggers exactly one get_vod_info lookup for that stream id.
+        val selectedUrl = realSource.resolveDeferredUrl(streams[1].url!!, listOf(acc), forceFresh = false)
+
+        assertEquals("http://h/movie/u/p/102.mkv", selectedUrl)
+        coVerify(exactly = 1) { api.getVodInfo(match { it.contains("action=get_vod_info") && it.contains("vod_id=102") }) }
+    }
+
+    @Test
+    fun `known Xtream movie extensions stay direct while deferred recovery forwards forceFresh`() = runTest {
+        val acc = account()
+        stubTmdb("movie", "Scrooge", 2026)
+        val known = IndexedItem(sid = 201, name = "Scrooge 4K", year = 2026, tmdb = 603, ext = "mkv", categoryId = "10")
+        val unknown = IndexedItem(sid = 202, name = "Scrooge HD", year = 2026, tmdb = 603, ext = null, categoryId = "10")
+        coEvery { resolver.resolve(acc, MatchKind.MOVIE, 603, any()) } returns XtreamMatch(known, "tmdb")
+        coEvery { index.byTmdb(acc.id, MatchKind.MOVIE, 603) } returns listOf(known, unknown)
+        every { client.buildStreamUrl(acc, "movie", 201, "mkv") } returns "http://h/movie/u/p/201.mkv"
+        coEvery { client.resolveStreamUrl(acc, "movie", 202, forceFresh = true) } returns "http://h/movie/u/p/202.mkv"
+
+        val streams = source.streamsFor(acc, "movie", "tt1", null, null)
+
+        assertEquals("http://h/movie/u/p/201.mkv", streams[0].url)
+        assertTrue(!XtreamStreamSource.isDeferred(streams[0].url))
+        assertTrue(XtreamStreamSource.isDeferred(streams[1].url))
+        coVerify(exactly = 0) { client.resolveStreamUrl(any(), any(), any(), any()) }
+
+        val refreshed = source.resolveDeferredUrl(streams[1].url!!, listOf(acc), forceFresh = true)
+
+        assertEquals("http://h/movie/u/p/202.mkv", refreshed)
+        coVerify(exactly = 1) { client.resolveStreamUrl(acc, "movie", 202, forceFresh = true) }
+
+        // After a 458, even the known edition must revalidate its extension, once selected.
+        val retry = source.streamsFor(acc, "movie", "tt1", null, null, deferMovieLookup = true)
+        assertTrue(retry.all { XtreamStreamSource.isDeferred(it.url) })
+        coVerify(exactly = 0) { client.resolveStreamUrl(acc, "movie", 201, any()) }
+        coEvery { client.resolveStreamUrl(acc, "movie", 201, forceFresh = true) } returns "http://h/movie/u/p/201.mkv"
+        assertEquals("http://h/movie/u/p/201.mkv", source.resolveDeferredUrl(retry.first().url!!, listOf(acc), true))
+        coVerify(exactly = 1) { client.resolveStreamUrl(acc, "movie", 201, forceFresh = true) }
+    }
 }

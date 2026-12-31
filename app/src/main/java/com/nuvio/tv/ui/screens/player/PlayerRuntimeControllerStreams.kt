@@ -600,6 +600,8 @@ private fun PlayerRuntimeController.applyStreamMetadata(stream: Stream) {
     applyStreamAudioDelay(stream.behaviorHints?.audioDelayMs)
     currentVideoHash = stream.behaviorHints?.videoHash
     currentVideoSize = stream.behaviorHints?.videoSize
+    currentDeviceSourceKind = stream.deviceSourceKind
+    currentDeviceSourceRef = stream.deviceSourceRef.takeIf { stream.deviceSourceKind == "iptv" }
     currentAddonName = stream.addonName
     currentAddonLogo = stream.addonLogo
     currentStreamDescription = stream.description
