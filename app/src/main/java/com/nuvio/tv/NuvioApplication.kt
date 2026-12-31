@@ -1,6 +1,5 @@
 package com.nuvio.tv
 
-import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.StrictMode
@@ -56,7 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 @HiltAndroidApp
-class NuvioApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider {
+class NuvioApplication : com.nuvio.tv.core.network.WorkspaceApplication(), SingletonImageLoader.Factory, Configuration.Provider {
 
     private val analyticsConsentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -141,7 +140,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
         com.nuvio.tv.core.profile.ProfileCopyJournal.recover(workspace)
         com.nuvio.tv.core.backup.RestoreTransaction.installOrRecover(workspace)
         com.nuvio.tv.core.backup.RestoreSyncHold.initialize(workspace)
-        super.attachBaseContext(workspace)
+        attachWorkspace(base, workspace)
     }
 
     override fun onCreate() {
@@ -283,19 +282,25 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory, Configurat
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Since Android 14 only these two constants fire (the rest died in 14, formally
-        // deprecated in 15) — both mean the UI left the screen: drop every registered
-        // cache. Truth is on disk; the windows repopulate on return.
-        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level == android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) {
-            com.nuvio.tv.core.memory.AppMemory.trimCaches()
+        when (com.nuvio.tv.core.memory.MemoryTrimPolicy.classify(level)) {
+            com.nuvio.tv.core.memory.MemoryTrimAction.BACKGROUND_TRIM ->
+                com.nuvio.tv.core.memory.AppMemory.trimCaches()
+            com.nuvio.tv.core.memory.MemoryTrimAction.FOREGROUND_PRESSURE ->
+                com.nuvio.tv.core.memory.AppMemory.onPressure()
+            com.nuvio.tv.core.memory.MemoryTrimAction.NONE -> Unit
         }
-        @Suppress("DEPRECATION")
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (com.nuvio.tv.core.memory.MemoryTrimPolicy.shouldCompactPlaybackCache(level)) {
             com.nuvio.tv.core.image.PlaybackImageCache.trimForPlayback()
         }
         AppExitReporter.recordMemorySnapshot(this, "trim_memory", level)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        com.nuvio.tv.core.memory.AppMemory.onPressure()
+        com.nuvio.tv.core.image.PlaybackImageCache.trimForPlayback()
+        AppExitReporter.recordMemorySnapshot(this, "low_memory", android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader {

@@ -78,6 +78,7 @@ object BackendWorkspaceStore {
     fun deviceContext(context: Context): Context {
         var current = context
         while (current is ContextWrapper) {
+            if (current is WorkspaceApplication) return current.baseContext
             if (current is WorkspaceContext) return current.baseContext
             current = current.baseContext ?: return context
         }
@@ -89,6 +90,7 @@ object BackendWorkspaceStore {
     fun workspaceFor(context: Context): Workspace? {
         var current = context
         while (current is ContextWrapper) {
+            if (current is WorkspaceApplication) return current.workspaceContext?.let(::workspaceFor)
             if (current is WorkspaceContext) return current.workspace
             current = current.baseContext ?: return null
         }
