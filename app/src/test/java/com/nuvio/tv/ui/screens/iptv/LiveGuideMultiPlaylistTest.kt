@@ -286,4 +286,27 @@ class LiveGuideMultiPlaylistTest {
         runCurrent()
         assertEquals(listOf(accountC.id, accountB.id, accountA.id), vm.uiState.value.playlistSections.map { it.accountId })
     }
+
+    @Test
+    fun `focusing category in another playlist switches guide without pulling focus into channel list`() = runTest(main.dispatcher) {
+        val vm = guide(listOf(accountA, accountB))
+        vm.setAccount(accountA)
+        settle(vm) { it.channelsLoad == LoadStatus.Loaded }
+
+        vm.loadPlaylistSectionCategories(accountB.id)
+        settle(vm) { st -> st.playlistSections.firstOrNull { it.accountId == accountB.id }?.loadStatus == LoadStatus.Loaded }
+
+        // Moving focus onto category "10" in Playlist B switches account and selects it without entering channels.
+        vm.focusCategoryInAccount(accountB.id, "10")
+        assertEquals(accountB.id, vm.uiState.value.switchAccountRequest)
+        assertNull(vm.uiState.value.pendingCategoryEnter)
+
+        vm.consumeSwitchAccountRequest()
+        vm.setAccount(accountB)
+        settle(vm) { it.accountId == accountB.id && it.channelsLoad == LoadStatus.Loaded }
+
+        assertEquals("10", vm.uiState.value.selectedCategoryId)
+        assertNull(vm.uiState.value.pendingCategoryEnter)
+        assertEquals("Beta Cinema", vm.uiState.value.channels.single().name)
+    }
 }

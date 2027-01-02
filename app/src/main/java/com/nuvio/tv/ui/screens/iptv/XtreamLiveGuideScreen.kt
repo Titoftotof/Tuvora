@@ -531,10 +531,11 @@ fun LiveGuide(
     }
     var playbackAccountId by remember { mutableStateOf<String?>(null) }
 
-    // Invalidate the old provider immediately. Opening a guide never commits channels.first():
-    // single-use providers are touched only by an explicit preview/fullscreen selection.
-    LaunchedEffect(account.id) {
-        if (playbackAccountId != null && playbackAccountId != account.id) {
+    // Invalidate the old provider immediately when switching accounts in single-playlist mode.
+    // In multi-playlist mode, browsing categories across stacked playlists keeps the miniature
+    // preview playing until the user explicitly selects another channel.
+    LaunchedEffect(account.id, isMultiPlaylistLive) {
+        if (playbackAccountId != null && playbackAccountId != account.id && !isMultiPlaylistLive) {
             playbackViewModel.requestProviderOwnershipChange()
         }
         playbackAccountId = account.id
@@ -601,6 +602,7 @@ fun LiveGuide(
     }
     LaunchedEffect(playbackViewModel, account.id, activity, surfaceOwner) {
         val hostActivity = activity ?: return@LaunchedEffect
+        if (isMultiPlaylistLive && readyPlayback != null) return@LaunchedEffect
         val resuming = playbackViewModel.restoreGuide(
             account.id, hostActivity, lifecycleOwner.lifecycle, surfaceOwner, previewViewport,
         )
@@ -882,8 +884,14 @@ fun LiveGuide(
             .orEmpty()
         val activePlaylistName = com.nuvio.tv.core.iptv.PlaylistDisplayPolicy.displayName(account.name)
         val resolvedAccountName = accountName.ifBlank { activePlaylistName }
+        var focusDrivenAccountSwitch by remember { mutableStateOf<String?>(null) }
         var initialCategoryFocusDone by remember(account.id, autoFocusCategories) {
-            mutableStateOf(!autoFocusCategories)
+            mutableStateOf(!autoFocusCategories || focusDrivenAccountSwitch == account.id)
+        }
+        LaunchedEffect(account.id) {
+            if (focusDrivenAccountSwitch == account.id) {
+                focusDrivenAccountSwitch = null
+            }
         }
         LaunchedEffect(
             uiState.pendingCategoryEnter,
@@ -1058,13 +1066,17 @@ fun LiveGuide(
                                             leadingIcon = null,
                                             indented = true,
                                             onFocused = {
-                                                if (entry.isActiveAccount &&
-                                                    !fullscreen && !restoreAfterFullscreen &&
+                                                if (!fullscreen && !restoreAfterFullscreen &&
                                                     !suppressFocusSideEffects &&
                                                     pendingRestoreEntityId == null && replayOriginChannelId == null &&
-                                                    (!pendingCategoryFocus || cat.id == uiState.selectedCategoryId)
+                                                    (!pendingCategoryFocus || (entry.isActiveAccount && cat.id == uiState.selectedCategoryId))
                                                 ) {
-                                                    viewModel.selectCategory(cat.id)
+                                                    if (entry.isActiveAccount) {
+                                                        viewModel.selectCategory(cat.id)
+                                                    } else {
+                                                        focusDrivenAccountSwitch = entry.accountId
+                                                        viewModel.focusCategoryInAccount(entry.accountId, cat.id)
+                                                    }
                                                 }
                                             },
                                             onRight = if (!entry.isActiveAccount) {

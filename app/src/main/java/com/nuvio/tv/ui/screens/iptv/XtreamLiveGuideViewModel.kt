@@ -299,7 +299,13 @@ class XtreamLiveGuideViewModel @Inject constructor(
     private var visibleAccountIds: List<String>? = null
     private val sectionLoadStatus = mutableMapOf<String, LoadStatus>()
     private val sectionCategoryJobs = mutableMapOf<String, Job>()
-    private var pendingAccountCategory: Pair<String, String>? = null
+    private data class PendingAccountCategory(
+        val accountId: String,
+        val categoryId: String,
+        val enterChannels: Boolean,
+    )
+
+    private var pendingAccountCategory: PendingAccountCategory? = null
 
     init {
         overlayRepository.ensureLoaded()
@@ -741,8 +747,8 @@ class XtreamLiveGuideViewModel @Inject constructor(
         epgFlushJob?.cancel()
         epgFlushJob = null
         pendingEpgUpdates.clear()
-        val keepPendingEnter = pendingAccountCategory?.first == acc.id
-        if (!keepPendingEnter && pendingAccountCategory != null) {
+        val keepPendingEnter = pendingAccountCategory?.let { it.accountId == acc.id && it.enterChannels } == true
+        if (pendingAccountCategory != null && pendingAccountCategory?.accountId != acc.id) {
             pendingAccountCategory = null
         }
         _uiState.update {
@@ -767,13 +773,14 @@ class XtreamLiveGuideViewModel @Inject constructor(
         categoriesCache[acc.id]?.let { rawCats ->
             val full = withCategoryOverlay(acc.id, rawCats)
             val visible = filteredCategories(acc, full)
-            val requestedCatId = consumePendingCategoryFor(acc.id, visible)
-            val targetCatId = requestedCatId ?: defaultCategoryId(visible)
+            val pending = consumePendingCategoryFor(acc.id, visible)
+            val targetCatId = pending?.categoryId ?: defaultCategoryId(visible)
+            val enterCatId = pending?.takeIf { it.enterChannels }?.categoryId
             _uiState.update {
                 it.copy(
                     categories = visible,
                     categoriesLoad = LoadStatus.Loaded,
-                    pendingCategoryEnter = if (requestedCatId != null) requestedCatId else null,
+                    pendingCategoryEnter = enterCatId,
                 )
             }
             rebuildPlaylistSections()
@@ -820,7 +827,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
                 // Favorites / Recent still work offline, so the synthetic rows stay; the grid says why the
                 // provider's groups are missing and offers Retry.
                 val visible = filteredCategories(acc, withCategoryOverlay(acc.id, emptyList()))
-                if (pendingAccountCategory?.first == acc.id) pendingAccountCategory = null
+                if (pendingAccountCategory?.accountId == acc.id) pendingAccountCategory = null
                 _uiState.update {
                     it.copy(
                         categories = visible,
@@ -838,13 +845,14 @@ class XtreamLiveGuideViewModel @Inject constructor(
             categoriesCache[acc.id] = rawCats
             val full = withCategoryOverlay(acc.id, rawCats)
             val visible = filteredCategories(acc, full)
-            val requestedCatId = consumePendingCategoryFor(acc.id, visible)
-            val targetCatId = requestedCatId ?: defaultCategoryId(visible)
+            val pending = consumePendingCategoryFor(acc.id, visible)
+            val targetCatId = pending?.categoryId ?: defaultCategoryId(visible)
+            val enterCatId = pending?.takeIf { it.enterChannels }?.categoryId
             _uiState.update {
                 it.copy(
                     categories = visible,
                     categoriesLoad = outcome.status,
-                    pendingCategoryEnter = if (requestedCatId != null) requestedCatId else null,
+                    pendingCategoryEnter = enterCatId,
                 )
             }
             rebuildPlaylistSections()
@@ -933,10 +941,11 @@ class XtreamLiveGuideViewModel @Inject constructor(
         }
     }
 
-    private fun consumePendingCategoryFor(accountId: String, visible: List<GuideCategory>): String? {
-        val pending = pendingAccountCategory?.takeIf { it.first == accountId } ?: return null
+    private fun consumePendingCategoryFor(accountId: String, visible: List<GuideCategory>): PendingAccountCategory? {
+        val pending = pendingAccountCategory?.takeIf { it.accountId == accountId } ?: return null
         pendingAccountCategory = null
-        return visible.firstOrNull { it.id == pending.second }?.id
+        val matched = visible.firstOrNull { it.id == pending.categoryId } ?: return null
+        return pending.copy(categoryId = matched.id)
     }
 
     /** Restricts and orders the TiviMate-style multi-playlist sidebar to the user's selected playlists (null = all live playlists). */
@@ -1432,6 +1441,19 @@ class XtreamLiveGuideViewModel @Inject constructor(
     fun consumePendingTune() = _uiState.update { it.copy(pendingTune = null) }
 
     /**
+     * Cross-playlist focus preview: remember the focused category for [accountId] and ask the host
+     * to switch the guide silently to that playlist without pulling focus out of the sidebar.
+     */
+    fun focusCategoryInAccount(accountId: String, categoryId: String) {
+        if (accountId == account?.id) {
+            selectCategory(categoryId)
+            return
+        }
+        pendingAccountCategory = PendingAccountCategory(accountId, categoryId, enterChannels = false)
+        _uiState.update { it.copy(switchAccountRequest = accountId, pendingCategoryEnter = null) }
+    }
+
+    /**
      * TiviMate-style cross-playlist group open: remember the requested category for [accountId],
      * ask the host to switch the guide silently to that playlist, and enter its channel list once
      * the category lands. Zero cross-playlist EPG/replay/zapping state mixing.
@@ -1441,7 +1463,7 @@ class XtreamLiveGuideViewModel @Inject constructor(
             selectCategory(categoryId)
             return
         }
-        pendingAccountCategory = accountId to categoryId
+        pendingAccountCategory = PendingAccountCategory(accountId, categoryId, enterChannels = true)
         _uiState.update { it.copy(switchAccountRequest = accountId, pendingCategoryEnter = categoryId) }
     }
 
